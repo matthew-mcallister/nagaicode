@@ -334,6 +334,8 @@ fn header_map_to_json(headers: &HeaderMap) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use reqwest::StatusCode;
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -347,7 +349,7 @@ mod tests {
     }
 
     fn info<'a>(args: &'a Value, output: &'a Value) -> ToolRenderInfo<'a> {
-        ToolRenderInfo { tool_name: "web_fetch", args, output }
+        ToolRenderInfo { tool_name: "web_fetch", cwd: Path::new(""), args, output }
     }
 
     #[derive(Debug)]
@@ -400,6 +402,7 @@ mod tests {
             self.tool
                 .call(ToolCallInfo {
                     session_id: 1,
+                    cwd: Path::new(""),
                     tool_name: "web_fetch",
                     input,
                 })

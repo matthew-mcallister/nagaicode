@@ -2,6 +2,7 @@ pub mod openai;
 pub mod stream;
 
 use std::borrow::Cow;
+use std::path::Path;
 use std::str::FromStr;
 
 use anyhow::anyhow;
@@ -115,6 +116,7 @@ pub enum ChatMessage<'a> {
 /// incomplete/failed calls.
 pub fn build_history<'a>(
     tools: &ToolRegistry,
+    cwd: &Path,
     system_prompt_parts: &[String],
     items: &'a [Item],
     include_reasoning: bool,
@@ -147,7 +149,7 @@ pub fn build_history<'a>(
                 }
             }
             ItemContent::ToolCall(content) => {
-                let output = tools.render_to_interface(content);
+                let output = tools.render_to_interface(cwd, content);
                 messages.push(ChatMessage::ToolCall {
                     call_id: &content.call_id,
                     name: content.tool_name.as_str().into(),
@@ -440,7 +442,7 @@ mod tests {
         };
 
         assert_eq!(
-            build_history(&registry, &[], &items, true),
+            build_history(&registry, Path::new(""), &[], &items, true),
             vec![
                 ChatMessage::Message { content: "hello" },
                 ChatMessage::Reasoning { content: "summarizing" },
@@ -473,7 +475,7 @@ mod tests {
         );
 
         assert_eq!(
-            build_history(&registry, &[], &items, false),
+            build_history(&registry, Path::new(""), &[], &items, false),
             vec![
                 ChatMessage::Message { content: "hello" },
                 ChatMessage::Response { content: "hi there" },

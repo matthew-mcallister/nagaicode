@@ -20,10 +20,8 @@ use crate::session::{Session, Turn, TurnType};
 use crate::ui::UiContext;
 
 pub fn tool_registry() -> Arc<ToolRegistry> {
-    let cwd = Arc::new(crate::cwd::cwd());
     let client = crate::request::DefaultClient::default();
     let args = crate::tools::ToolCreateArgs {
-        cwd: &cwd,
         client: &client,
     };
     Arc::new(ToolRegistry::new(&args))
@@ -86,7 +84,7 @@ pub fn tool_call(
 }
 
 pub fn ui_context() -> UiContext {
-    UiContext::new(tool_registry())
+    UiContext::new(tool_registry(), Arc::new(crate::cwd::cwd()))
 }
 
 pub fn task_context(sender: UnboundedSender<AppEvent>) -> TaskContext {

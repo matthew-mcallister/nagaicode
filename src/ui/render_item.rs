@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use serde_json::json;
 
 use crate::query::{DataQuery, QueryError, QueryField};
@@ -164,6 +166,7 @@ impl RenderItem for CommandOutputRenderItem {
 
 pub fn get_item_content(
     tools: &ToolRegistry,
+    cwd: &Path,
     item: &Item,
 ) -> Option<Box<dyn RenderItem>> {
     Some(match &item.content {
@@ -176,7 +179,7 @@ pub fn get_item_content(
             Box::new(ThoughtRenderItem::new(text))
         }
         ItemContent::ToolCall(_) => return None,
-        ItemContent::ToolOutput(content) => tools.render_to_ui(content)?,
+        ItemContent::ToolOutput(content) => tools.render_to_ui(cwd, content)?,
     })
 }
 
@@ -520,6 +523,7 @@ mod tests {
         let output = json!({"stdout": "hi\n", "stderr": "", "return_code": 0});
         let info = ToolRenderInfo {
             tool_name: "sh",
+            cwd: Path::new(""),
             args: &input,
             output: &output,
         };

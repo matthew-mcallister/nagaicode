@@ -8,6 +8,7 @@ use fnv::FnvHashMap;
 use serde_json::{Value, json};
 
 use crate::arena::{Arena, Id};
+use crate::cwd::Cwd;
 use crate::item::Item;
 use crate::query::{DataQuery, QueryError, QueryField, ToJson};
 use crate::tools::ToolRegistry;
@@ -267,6 +268,7 @@ pub struct History {
     /// `ItemUpdated` events can locate and rerender the right item.
     by_item_id: FnvHashMap<i32, Id<HistoryItem>>,
     tools: Arc<ToolRegistry>,
+    cwd: Arc<Cwd>,
 }
 
 fn item_head(head: Id<HistoryRow>) -> HistoryItem {
@@ -318,6 +320,7 @@ impl History {
             },
             by_item_id: FnvHashMap::default(),
             tools: ctx.tools().clone(),
+            cwd: Arc::clone(ctx.cwd()),
         }
     }
 
@@ -584,8 +587,6 @@ impl History {
         self.add_item(content, None, None)
     }
 
-    // TODO: decouple tool calls from tool outputs so they are sorted in
-    // completion order
     fn find_insertion_point(&self, seqno: i64) -> Id<HistoryRow> {
         // Insert after first row with smaller seqno (or at beginning)
         let mut cur = self.last_row();
@@ -668,7 +669,7 @@ impl History {
     fn on_item_created(&mut self, item: &Item) {
         if self.by_item_id.contains_key(&item.id) {
             self.on_item_updated(item);
-        } else if let Some(content) = get_item_content(&self.tools, item) {
+        } else if let Some(content) = get_item_content(&self.tools, &self.cwd, item) {
             self.add_item(content, Some(item.id), Some(item.seqno));
         }
     }
@@ -723,7 +724,7 @@ impl History {
             self.on_item_created(item);
             return;
         };
-        if let Some(content) = get_item_content(&self.tools, item) {
+        if let Some(content) = get_item_content(&self.tools, &self.cwd, item) {
             self.update_item(item_id, content);
         }
     }

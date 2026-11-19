@@ -9,6 +9,7 @@ use diesel::sqlite::{Sqlite, SqliteConnection};
 use log::warn;
 use serde_json::{Value, json};
 use std::fmt;
+use std::path::Path;
 use std::str::FromStr;
 
 use crate::error::{AnyError, AnyResult};
@@ -226,6 +227,7 @@ pub struct ToolCompletion {
 #[derive(Debug)]
 pub struct ToolRenderInfo<'a> {
     pub tool_name: &'a str,
+    pub cwd: &'a Path,
     pub args: &'a Value,
     pub output: &'a Value,
 }

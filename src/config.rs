@@ -21,6 +21,7 @@ fn create_app_dir(base_dir: &Path) -> AnyResult<PathBuf> {
 #[derive(Debug)]
 pub struct Dirs {
     data: AppDir,
+    #[allow(dead_code)]
     temp: AppDir,
     // TODO
     //state: AppDir,
@@ -35,6 +36,7 @@ impl Dirs {
         &self.data
     }
 
+    #[allow(dead_code)]
     pub(crate) fn temp(&self) -> &Path {
         &self.temp
     }

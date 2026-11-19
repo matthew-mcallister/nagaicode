@@ -2,18 +2,16 @@ use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::sync::Arc;
 
 use anyhow::anyhow;
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
-use crate::cwd::Cwd;
 use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolRenderer};
 use crate::ui::render_item::{ErrorRenderItem, SystemRenderItem, RenderItem};
 
 const MAX_LINE_BYTES: usize = 2000;
@@ -22,16 +20,12 @@ const TRUNCATION_SUFFIX: &str = "... (truncated at 2000 bytes)";
 /// Reads lines from a UTF-8 text file.
 #[derive(Debug)]
 pub struct ReadTool {
-    cwd: Arc<Cwd>,
     input_schema: Value,
 }
 
 impl ReadTool {
-    /// Creates a tool that reads text files, rendering paths relative to
-    /// `cwd`.
-    pub fn new(args: &ToolCreateArgs<'_>) -> Self {
+    pub fn new() -> Self {
         Self {
-            cwd: Arc::clone(args.cwd),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -43,6 +37,12 @@ impl ReadTool {
                 "additionalProperties": false,
             }),
         }
+    }
+}
+
+impl Default for ReadTool {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -104,7 +104,7 @@ impl Tool for ReadTool {
                 return Err(invalid());
             }
 
-            let path = self.cwd.join(filepath);
+            let path = info.cwd.join(filepath);
             let file = File::open(&path)?;
             let reader = BufReader::new(file);
 
@@ -127,15 +127,7 @@ impl Tool for ReadTool {
 }
 
 #[derive(Debug)]
-pub struct ReadRenderer {
-    cwd: Arc<Cwd>,
-}
-
-impl ReadRenderer {
-    pub fn new(args: &ToolCreateArgs<'_>) -> Self {
-        Self { cwd: Arc::clone(args.cwd) }
-    }
-}
+pub struct ReadRenderer;
 
 impl DataQuery for ReadRenderer {
     fn query_field<'a>(&'a self, field: &str) -> Result<QueryField<'a>, QueryError> {
@@ -168,7 +160,7 @@ impl ToolRenderer for ReadRenderer {
             .get("num_lines")
             .and_then(Value::as_i64)
             .ok_or_else(|| anyhow!("invalid tool output"))?;
-        let path = display_path(&self.cwd, Path::new(filepath));
+        let path = display_path(info.cwd, Path::new(filepath));
         let start_line = input.get("start_line").and_then(Value::as_i64).unwrap_or(1);
         let message = if start_line <= 1 {
             format!("Read {path} ({num_lines} lines)")
@@ -284,8 +276,11 @@ fn display_path(cwd: &Path, path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::app::App;
+    use crate::cwd::Cwd;
     use crate::query::QueryError;
     use crate::tools::write::WriteTool;
     use crate::ui::canvas::render_canvas;
@@ -298,8 +293,12 @@ mod tests {
         path.to_string_lossy().into_owned()
     }
 
-    fn info<'a>(args: &'a Value, output: &'a Value) -> ToolRenderInfo<'a> {
-        ToolRenderInfo { tool_name: "read", args, output }
+    fn info<'a>(
+        cwd: &'a Path,
+        args: &'a Value,
+        output: &'a Value,
+    ) -> ToolRenderInfo<'a> {
+        ToolRenderInfo { tool_name: "read", cwd, args, output }
     }
 
     fn read_content(output: &Value) -> String {
@@ -318,7 +317,7 @@ mod tests {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
         let path = write(&dir, "a.txt", "one\ntwo\nthree\n");
-        let tool = ReadTool::new(&app.tool_create_args());
+        let tool = ReadTool::new();
 
         assert_eq!(tool.name(), "read");
         assert!(tool.is_visible());
@@ -337,7 +336,7 @@ mod tests {
         );
 
         // Whole file: no next_line since the last line was read.
-        let out = tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": path, "start_line": 1, "max_lines": 10 }) })
+        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": path, "start_line": 1, "max_lines": 10 }) })
             .await
             .unwrap();
         assert_eq!(read_content(&out), "one\ntwo\nthree\n");
@@ -345,14 +344,14 @@ mod tests {
         assert_eq!(out.get("next_line"), None);
 
         // Pagination reports the line after the last line read.
-        let out = tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": path, "start_line": 1, "max_lines": 2 }) })
+        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": path, "start_line": 1, "max_lines": 2 }) })
             .await
             .unwrap();
         assert_eq!(read_content(&out), "one\ntwo\n");
         assert_eq!(out["num_lines"], json!(2));
         assert_eq!(out["next_line"], json!(3));
 
-        let out = tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": path, "start_line": 3, "max_lines": 2 }) })
+        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": path, "start_line": 3, "max_lines": 2 }) })
             .await
             .unwrap();
         assert_eq!(read_content(&out), "three\n");
@@ -360,7 +359,7 @@ mod tests {
         assert_eq!(out.get("next_line"), None);
 
         // The final line is reported as EOF, not as another line to read.
-        let out = tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": path, "start_line": 2, "max_lines": 2 }) })
+        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": path, "start_line": 2, "max_lines": 2 }) })
             .await
             .unwrap();
         assert_eq!(read_content(&out), "two\nthree\n");
@@ -368,7 +367,7 @@ mod tests {
 
         // A missing trailing newline is added to the output.
         let no_newline = write(&dir, "b.txt", "x\ny");
-        let out = tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": no_newline, "start_line": 1, "max_lines": 5 }) })
+        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": no_newline, "start_line": 1, "max_lines": 5 }) })
             .await
             .unwrap();
         assert_eq!(read_content(&out), "x\ny");
@@ -377,7 +376,7 @@ mod tests {
 
         // Empty files read as zero lines.
         let empty = write(&dir, "empty.txt", "");
-        let out = tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": empty, "start_line": 1, "max_lines": 5 }) })
+        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": empty, "start_line": 1, "max_lines": 5 }) })
             .await
             .unwrap();
         assert_eq!(read_content(&out), "");
@@ -385,24 +384,24 @@ mod tests {
         assert_eq!(out.get("next_line"), None);
 
         // Reading past EOF is an error, but starting at the end is not.
-        assert!(tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": path, "start_line": 5, "max_lines": 2 }) }).await.is_err());
-        assert!(tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": empty, "start_line": 2, "max_lines": 2 }) }).await.is_err());
+        assert!(tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": path, "start_line": 5, "max_lines": 2 }) }).await.is_err());
+        assert!(tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": empty, "start_line": 2, "max_lines": 2 }) }).await.is_err());
 
         // Start line 0 is treated as the first line.
-        let out = tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": path, "start_line": 0, "max_lines": 1 }) })
+        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": path, "start_line": 0, "max_lines": 1 }) })
             .await
             .unwrap();
         assert_eq!(read_content(&out), "one\n");
         assert_eq!(out["next_line"], json!(2));
 
         // Invalid arguments and unreadable files are errors.
-        assert!(tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({}) }).await.is_err());
-        assert!(tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": path, "start_line": "1", "max_lines": 1 }) }).await.is_err());
-        assert!(tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": path, "start_line": 1, "max_lines": 0 }) }).await.is_err());
-        assert!(tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": dir.path().join("missing.txt"), "start_line": 1, "max_lines": 1 }) }).await.is_err());
+        assert!(tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({}) }).await.is_err());
+        assert!(tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": path, "start_line": "1", "max_lines": 1 }) }).await.is_err());
+        assert!(tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": path, "start_line": 1, "max_lines": 0 }) }).await.is_err());
+        assert!(tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": dir.path().join("missing.txt"), "start_line": 1, "max_lines": 1 }) }).await.is_err());
 
         let binary = write(&dir, "bin.txt", [0x00, 0xff, 0xfe]);
-        let error = tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": binary, "start_line": 1, "max_lines": 1 }) })
+        let error = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": binary, "start_line": 1, "max_lines": 1 }) })
             .await
             .expect_err("invalid utf-8");
         assert!(error.to_string().contains("stream did not contain valid UTF-8"), "{}", error.to_string());
@@ -412,11 +411,11 @@ mod tests {
     async fn test_relative_filepaths() {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
-        let write = WriteTool::new(&app.tool_create_args());
-        let tool = ReadTool::new(&app.tool_create_args());
+        let write = WriteTool::new();
+        let tool = ReadTool::new();
 
         let out = write
-            .call(ToolCallInfo { session_id: 1, tool_name: "write", input: &json!({ "filepath": "nested/a.txt", "content": "one\ntwo\n" }) })
+            .call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "write", input: &json!({ "filepath": "nested/a.txt", "content": "one\ntwo\n" }) })
             .await
             .unwrap();
         assert_eq!(out["created"], json!(true));
@@ -426,7 +425,7 @@ mod tests {
         );
 
         let out = tool
-            .call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": "nested/a.txt", "start_line": 1, "max_lines": 10 }) })
+            .call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": "nested/a.txt", "start_line": 1, "max_lines": 10 }) })
             .await
             .unwrap();
         assert_eq!(read_content(&out), "one\ntwo\n");
@@ -436,11 +435,11 @@ mod tests {
     async fn test_read_tool_truncates_lines() {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
-        let tool = ReadTool::new(&app.tool_create_args());
+        let tool = ReadTool::new();
 
         // Long lines are truncated at a byte boundary.
         let path = write(&dir, "long.txt", long_line(MAX_LINE_BYTES + 1000));
-        let out = tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": path, "start_line": 1, "max_lines": 1 }) })
+        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": path, "start_line": 1, "max_lines": 1 }) })
             .await
             .unwrap();
         let content = read_content(&out);
@@ -454,7 +453,7 @@ mod tests {
         let multibyte = format!("{}あ{}", long_line(MAX_LINE_BYTES - 2), long_line(10));
         assert!(!multibyte.is_char_boundary(MAX_LINE_BYTES));
         let path = write(&dir, "multibyte.txt", &multibyte);
-        let out = tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": path, "start_line": 1, "max_lines": 1 }) })
+        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": path, "start_line": 1, "max_lines": 1 }) })
             .await
             .unwrap();
         assert_eq!(
@@ -464,7 +463,7 @@ mod tests {
 
         // Lines exactly at the limit are not truncated.
         let path = write(&dir, "exact.txt", long_line(MAX_LINE_BYTES));
-        let out = tool.call(ToolCallInfo { session_id: 1, tool_name: "read", input: &json!({ "filepath": path, "start_line": 1, "max_lines": 1 }) })
+        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "read", input: &json!({ "filepath": path, "start_line": 1, "max_lines": 1 }) })
             .await
             .unwrap();
         assert_eq!(read_content(&out), format!("{}", long_line(MAX_LINE_BYTES)));
@@ -474,11 +473,11 @@ mod tests {
     fn test_read_render_ui() {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
-        let renderer = ReadRenderer::new(&app.tool_create_args());
+        let renderer = ReadRenderer;
         let theme = &THEME_DARK;
 
         let render = |input: &Value, output: &Value| -> String {
-            let item = renderer.render_to_ui(&info(input, output)).expect("render item");
+            let item = renderer.render_to_ui(&info(&dir, input, output)).expect("render item");
             let (mut lines, _) = item.render(theme, 20, Default::default());
             render_canvas(&mut lines[..])
         };
@@ -486,7 +485,7 @@ mod tests {
         // Paths under cwd are rendered relative to it.
         let input = json!({ "filepath": dir.path().join("a.txt").to_string_lossy(), "start_line": 1, "max_lines": 10 });
         let output = json!({ "content": "", "num_lines": 3 });
-        let item = renderer.render_to_ui(&info(&input, &output)).unwrap();
+        let item = renderer.render_to_ui(&info(&dir, &input, &output)).unwrap();
         assert_eq!(item.query("/type").unwrap(), json!("help"));
         assert_eq!(item.query("/value").unwrap(), json!("Read a.txt (3 lines)"));
         let mut expected = render_help(theme, 20, "Read a.txt (3 lines)");
@@ -509,27 +508,27 @@ mod tests {
 
         // Errors render as error messages.
         let error_output = json!({ "error": "no such file" });
-        let item = renderer.render_to_ui(&info(&input, &error_output)).unwrap();
+        let item = renderer.render_to_ui(&info(&dir, &input, &error_output)).unwrap();
         assert_eq!(item.query("/type").unwrap(), json!("error"));
         let (mut lines, _) = item.render(theme, 20, Default::default());
         let mut expected = render_error(theme, 20, "no such file");
         assert_eq!(render_canvas(&mut lines[..]), render_canvas(&mut expected[..]));
 
         // Incomplete input or output is rejected.
-        assert!(renderer.render_to_ui(&info(&json!({}), &output)).is_err());
-        assert!(renderer.render_to_ui(&info(&input, &json!({}))).is_err());
+        assert!(renderer.render_to_ui(&info(&dir, &json!({}), &output)).is_err());
+        assert!(renderer.render_to_ui(&info(&dir, &input, &json!({}))).is_err());
     }
 
     #[test]
     fn test_read_render_interface() {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
-        let renderer = ReadRenderer::new(&app.tool_create_args());
+        let renderer = ReadRenderer;
         let path = dir.path().join("a.txt").to_string_lossy().into_owned();
 
         let input = json!({ "filepath": path, "start_line": 1, "max_lines": 2 });
         let output = json!({ "content": "one\ntwo\n", "num_lines": 2, "next_line": 3 });
-        let result = renderer.render_to_model(&info(&input, &output)).unwrap();
+        let result = renderer.render_to_model(&info(&dir, &input, &output)).unwrap();
         assert_eq!(
             result.content,
             vec![
@@ -540,7 +539,7 @@ mod tests {
 
         // Reaching EOF is reported instead of a next line.
         let output = json!({ "content": "", "num_lines": 2 });
-        let result = renderer.render_to_model(&info(&input, &output)).unwrap();
+        let result = renderer.render_to_model(&info(&dir, &input, &output)).unwrap();
         assert_eq!(
             result.content,
             vec![
@@ -551,20 +550,19 @@ mod tests {
 
         // Errors render as a single text item.
         let result = renderer
-            .render_to_model(&info(&input, &json!({ "error": "no such file" })))
+            .render_to_model(&info(&dir, &input, &json!({ "error": "no such file" })))
             .unwrap();
         assert_eq!(
             result.content,
             vec![ToolOutputContent::Text { text: Cow::Owned("error: no such file".into()) }]
         );
 
-        assert!(renderer.render_to_model(&info(&input, &json!({}))).is_err());
+        assert!(renderer.render_to_model(&info(&dir, &input, &json!({}))).is_err());
     }
 
     #[test]
     fn test_query() {
-        let app = App::new().unwrap();
-        let tool = ReadTool::new(&app.tool_create_args());
+        let tool = ReadTool::new();
         assert_eq!(
             tool.query("/").unwrap(),
             json!({

@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::path::Path;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use fnv::FnvHashMap;
@@ -6,7 +7,6 @@ use log::{trace, warn};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
-use crate::cwd::Cwd;
 use crate::error::AnyResult;
 use crate::interface::{ToolInfo, ToolOutputContent as InterfaceToolOutputContent};
 use crate::item::{
@@ -126,13 +126,13 @@ pub struct InterfaceToolOutput {
 /// Args passed at tool creation time.
 #[derive(Debug)]
 pub struct ToolCreateArgs<'a> {
-    pub(crate) cwd: &'a Arc<Cwd>,
     pub(crate) client: &'a DefaultClient,
 }
 
 #[derive(Debug)]
 pub struct ToolCallInfo<'a> {
     pub session_id: i32,
+    pub cwd: &'a Path,
     pub tool_name: &'a str,
     pub input: &'a Value,
 }
@@ -152,19 +152,19 @@ impl ToolRegistry {
         };
         
         // Builtin tools
-        this.register(Box::new(sh::ShTool::new(args)));
-        this.register(Box::new(read::ReadTool::new(args)));
-        this.register(Box::new(edit::EditTool::new(args)));
-        this.register(Box::new(write::WriteTool::new(args)));
-        this.register(Box::new(glob::GlobTool::new(args)));
+        this.register(Box::new(sh::ShTool::new()));
+        this.register(Box::new(read::ReadTool::new()));
+        this.register(Box::new(edit::EditTool::new()));
+        this.register(Box::new(write::WriteTool::new()));
+        this.register(Box::new(glob::GlobTool::new()));
         this.register(Box::new(web_fetch::WebFetchTool::new(args)));
 
         // Builtin renderers
         this.register_renderer(Box::new(UnknownRenderer));
         this.register_renderer(Box::new(sh::ShRenderer));
-        this.register_renderer(Box::new(read::ReadRenderer::new(args)));
-        this.register_renderer(Box::new(edit::EditRenderer::new(args)));
-        this.register_renderer(Box::new(write::WriteRenderer::new(args)));
+        this.register_renderer(Box::new(read::ReadRenderer));
+        this.register_renderer(Box::new(edit::EditRenderer));
+        this.register_renderer(Box::new(write::WriteRenderer));
         this.register_renderer(Box::new(glob::GlobRenderer));
         this.register_renderer(Box::new(web_fetch::WebFetchRenderer));
         this.register_renderer(Box::new(McpRenderer));
@@ -230,12 +230,17 @@ impl ToolRegistry {
 
     /// Builds a render item to display a tool call. Handles all possible
     /// errors. Returns `None` if the tool call has no output.
-    pub fn render_to_ui(&self, content: &ToolOutputContent) -> Option<Box<dyn RenderItem>> {
+    pub fn render_to_ui(
+        &self,
+        cwd: &Path,
+        content: &ToolOutputContent,
+    ) -> Option<Box<dyn RenderItem>> {
         let tool_name = &content.tool_name;
         Some(match &content.completion.output {
             ToolOutput::Completed { value } => {
                 let info = ToolRenderInfo {
                     tool_name,
+                    cwd,
                     args: &content.args,
                     output: value,
                 };
@@ -250,7 +255,11 @@ impl ToolRegistry {
 
     /// Builds input to the inference API from a tool call's output. Handles
     /// all possible errors.
-    pub fn render_to_interface(&self, content: &ToolCallContent) -> InterfaceToolOutput {
+    pub fn render_to_interface(
+        &self,
+        cwd: &Path,
+        content: &ToolCallContent,
+    ) -> InterfaceToolOutput {
         let tool_name = &content.tool_name;
         match &content.completion {
             Some(ToolCompletion {
@@ -259,6 +268,7 @@ impl ToolRegistry {
             }) => {
                 let info = ToolRenderInfo {
                     tool_name,
+                    cwd,
                     args: &content.args,
                     output: value,
                 };
@@ -364,20 +374,23 @@ mod tests {
     use serde_json::json;
 
     use crate::app::App;
+    use crate::cwd::Cwd;
     use crate::item::Item;
     use crate::testing::{normalize, session_turn, tool_call};
 
-    fn registry() -> Arc<ToolRegistry> {
-        App::new().unwrap().tool_registry().clone()
+    fn registry() -> (Arc<ToolRegistry>, Arc<Cwd>) {
+        let app = App::new().unwrap();
+        (app.tool_registry().clone(), Arc::clone(app.cwd()))
     }
 
     #[tokio::test]
     async fn test_call_tool() {
-        let registry = registry();
+        let (registry, cwd) = registry();
 
         let completion = registry
             .call(ToolCallInfo {
                 session_id: 1,
+                cwd: &cwd,
                 tool_name: "sh",
                 input: &json!({ "command": "echo hi" }),
             })
@@ -395,6 +408,7 @@ mod tests {
             registry
                 .call(ToolCallInfo {
                     session_id: 1,
+                    cwd: &cwd,
                     tool_name: "sh",
                     input: &json!({ "dnammoc": 123 }),
                 })
@@ -411,6 +425,7 @@ mod tests {
             registry
                 .call(ToolCallInfo {
                     session_id: 1,
+                    cwd: &cwd,
                     tool_name: "missing",
                     input: &json!({}),
                 })
@@ -424,7 +439,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_call_failure_round_trip() {
-        let registry = registry();
+        let (registry, cwd) = registry();
         let mut conn = crate::db::open_new().unwrap();
         let (session, turn) = session_turn(&mut conn);
 
@@ -434,6 +449,7 @@ mod tests {
         let completion = registry
             .call(ToolCallInfo {
                 session_id: session.id,
+                cwd: &cwd,
                 tool_name: &tc.tool_name,
                 input: &tc.args,
             })
@@ -463,7 +479,7 @@ mod tests {
 
     #[test]
     fn test_list_tools() {
-        let registry = registry();
+        let (registry, _cwd) = registry();
         let mut names: Vec<String> = registry.list_tools().iter().map(|t| t.name().to_owned()).collect();
         names.sort();
         assert_eq!(names, ["edit", "glob", "read", "sh", "web_fetch", "write"]);
@@ -478,7 +494,7 @@ mod tests {
 
     #[test]
     fn test_query_registry() {
-        let registry = registry();
+        let (registry, _cwd) = registry();
 
         let tools = registry.query("/tools").unwrap();
         let mut names: Vec<&str> = tools.as_object().unwrap().keys().map(|s| s.as_str()).collect();
@@ -502,7 +518,7 @@ mod tests {
 
     #[test]
     fn test_render_unknown() {
-        let registry = registry();
+        let (registry, cwd) = registry();
 
         let call = ToolOutputContent {
             tool_name: "missing".into(),
@@ -513,15 +529,15 @@ mod tests {
                 output: ToolOutput::Completed { value: json!({}) },
             },
         };
-        let ui = registry.render_to_ui(&call).unwrap();
+        let ui = registry.render_to_ui(&cwd, &call).unwrap();
         assert_eq!(ui.query("/type").unwrap(), json!("help"));
-        let out = registry.render_to_interface(&call.into_call());
+        let out = registry.render_to_interface(&cwd, &call.into_call());
         assert_eq!(out.content.len(), 1);
     }
 
     #[test]
     fn test_render_failed() {
-        let registry = registry();
+        let (registry, cwd) = registry();
 
         let call = ToolOutputContent {
             tool_name: "boom".into(),
@@ -532,9 +548,9 @@ mod tests {
                 output: ToolOutput::Failed { error: "boom".to_owned() },
             },
         };
-        let ui = registry.render_to_ui(&call).unwrap();
+        let ui = registry.render_to_ui(&cwd, &call).unwrap();
         assert_eq!(ui.query("/type").unwrap(), json!("error"));
-        let out = registry.render_to_interface(&call.into_call());
+        let out = registry.render_to_interface(&cwd, &call.into_call());
         assert_eq!(out.content.len(), 1);
     }
 }

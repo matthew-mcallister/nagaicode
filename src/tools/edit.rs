@@ -1,18 +1,16 @@
 use std::borrow::Cow;
 use std::path::Path;
-use std::sync::Arc;
 
 use anyhow::anyhow;
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use similar::TextDiff;
 
-use crate::cwd::Cwd;
 use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolRenderer};
 use crate::ui::markdown::ResumePoint;
 use crate::ui::render_item::{ErrorRenderItem, RenderItem};
 use crate::ui::style::{Style, Theme};
@@ -71,14 +69,12 @@ impl Default for LineEnding {
 /// Replaces occurrences of a string within a text file.
 #[derive(Debug)]
 pub struct EditTool {
-    cwd: Arc<Cwd>,
     input_schema: Value,
 }
 
 impl EditTool {
-    pub fn new(args: &ToolCreateArgs<'_>) -> Self {
+    pub fn new() -> Self {
         Self {
-            cwd: Arc::clone(args.cwd),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -91,6 +87,12 @@ impl EditTool {
                 "additionalProperties": false,
             }),
         }
+    }
+}
+
+impl Default for EditTool {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -156,7 +158,7 @@ impl Tool for EditTool {
                 return Err(anyhow!("old_string must not be empty"));
             }
 
-            let path = self.cwd.join(filepath);
+            let path = info.cwd.join(filepath);
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| anyhow!("{filepath}: {e}"))?;
 
@@ -204,15 +206,7 @@ impl Tool for EditTool {
 }
 
 #[derive(Debug)]
-pub struct EditRenderer {
-    cwd: Arc<Cwd>,
-}
-
-impl EditRenderer {
-    pub fn new(args: &ToolCreateArgs<'_>) -> Self {
-        Self { cwd: Arc::clone(args.cwd) }
-    }
-}
+pub struct EditRenderer;
 
 impl DataQuery for EditRenderer {
     fn query_field<'a>(&'a self, field: &str) -> Result<QueryField<'a>, QueryError> {
@@ -245,7 +239,7 @@ impl ToolRenderer for EditRenderer {
             .get("diff")
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("invalid tool output"))?;
-        let path = display_path(&self.cwd, Path::new(filepath));
+        let path = display_path(info.cwd, Path::new(filepath));
         Ok(Box::new(EditRenderItem {
             header: format!("Edited {path}"),
             diff: diff.to_owned(),
@@ -409,8 +403,11 @@ fn render_edit_diff(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::app::App;
+    use crate::cwd::Cwd;
     use crate::query::QueryError;
     use crate::ui::canvas::render_canvas;
     use crate::ui::render_item::render_error;
@@ -427,20 +424,31 @@ mod tests {
     }
 
     fn call(app: &App, input: &Value) -> anyhow::Result<Value> {
-        let tool = EditTool::new(&app.tool_create_args());
+        let tool = EditTool::new();
         futures::executor::block_on(tool.call(ToolCallInfo {
             session_id: 1,
+            cwd: app.cwd(),
             tool_name: "edit",
             input,
         }))
     }
 
-    fn info<'a>(args: &'a Value, output: &'a Value) -> ToolRenderInfo<'a> {
-        ToolRenderInfo { tool_name: "edit", args, output }
+    fn info<'a>(
+        cwd: &'a Path,
+        args: &'a Value,
+        output: &'a Value,
+    ) -> ToolRenderInfo<'a> {
+        ToolRenderInfo { tool_name: "edit", cwd, args, output }
     }
 
-    fn render(tool: &EditRenderer, width: usize, input: &Value, output: &Value) -> AnyResult<String> {
-        let item = tool.render_to_ui(&info(input, output))?;
+    fn render(
+        tool: &EditRenderer,
+        cwd: &Path,
+        width: usize,
+        input: &Value,
+        output: &Value,
+    ) -> AnyResult<String> {
+        let item = tool.render_to_ui(&info(cwd, input, output))?;
         let (mut lines, _) = item.render(&THEME_DARK, width, Default::default());
         Ok(render_canvas(&mut lines[..]))
     }
@@ -450,7 +458,7 @@ mod tests {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
         let path = write(&dir, "a.txt", "one\ntwo\nthree\n");
-        let tool = EditTool::new(&app.tool_create_args());
+        let tool = EditTool::new();
 
         assert_eq!(tool.name(), "edit");
         assert!(tool.is_visible());
@@ -668,19 +676,19 @@ mod tests {
     fn test_edit_render_ui() {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
-        let renderer = EditRenderer::new(&app.tool_create_args());
+        let renderer = EditRenderer;
         let style = Style::new(THEME_DARK.text_base, THEME_DARK.bg_prompt);
 
         let input = json!({ "filepath": dir.path().join("a.txt").to_string_lossy() });
         let output = json!({ "matches": 1, "diff": "-two\n+TWO\n" });
 
         // Paths under cwd are rendered relative to it.
-        let item = renderer.render_to_ui(&info(&input, &output)).unwrap();
+        let item = renderer.render_to_ui(&info(&dir, &input, &output)).unwrap();
         assert_eq!(item.query("/type").unwrap(), json!("edit"));
         assert_eq!(item.query("/header").unwrap(), json!("Edited a.txt"));
         assert_eq!(item.query("/diff").unwrap(), json!("-two\n+TWO\n"));
         assert_eq!(
-            render(&renderer, 14, &input, &output).unwrap(),
+            render(&renderer, &dir, 14, &input, &output).unwrap(),
             [
                 format!("{style}              "),
                 format!("{style}  Edited a.t  "),
@@ -693,13 +701,13 @@ mod tests {
 
         // Paths outside cwd are rendered as-is.
         let input = json!({ "filepath": "/elsewhere/b.txt" });
-        let item = renderer.render_to_ui(&info(&input, &output)).unwrap();
+        let item = renderer.render_to_ui(&info(&dir, &input, &output)).unwrap();
         assert_eq!(item.query("/header").unwrap(), json!("Edited /elsewhere/b.txt"));
 
         // An empty diff renders only the header row.
         let empty = json!({ "matches": 0, "diff": "" });
         assert_eq!(
-            render(&renderer, 20, &input, &empty).unwrap(),
+            render(&renderer, &dir, 20, &input, &empty).unwrap(),
             [
                 format!("{style}                    "),
                 format!("{style}  Edited /elsewher  "),
@@ -709,25 +717,26 @@ mod tests {
         );
 
         // Narrow widths render nothing.
-        assert_eq!(render(&renderer, 7, &input, &output).unwrap(), "");
+        assert_eq!(render(&renderer, &dir, 7, &input, &output).unwrap(), "");
 
         // Errors render as error messages.
         let error_output = json!({ "error": "boom" });
-        let item = renderer.render_to_ui(&info(&input, &error_output)).unwrap();
+        let item = renderer.render_to_ui(&info(&dir, &input, &error_output)).unwrap();
         assert_eq!(item.query("/type").unwrap(), json!("error"));
         let (mut lines, _) = item.render(&THEME_DARK, 20, Default::default());
         let mut expected = render_error(&THEME_DARK, 20, "boom");
         assert_eq!(render_canvas(&mut lines[..]), render_canvas(&mut expected[..]));
 
         // Incomplete input or output is rejected.
-        assert!(renderer.render_to_ui(&info(&json!({}), &output)).is_err());
-        assert!(renderer.render_to_ui(&info(&input, &json!({}))).is_err());
+        assert!(renderer.render_to_ui(&info(&dir, &json!({}), &output)).is_err());
+        assert!(renderer.render_to_ui(&info(&dir, &input, &json!({}))).is_err());
     }
 
     #[test]
     fn test_edit_render_long_diff() {
         let app = App::new().unwrap();
-        let renderer = EditRenderer::new(&app.tool_create_args());
+        let dir = Arc::clone(app.cwd());
+        let renderer = EditRenderer;
         let style = Style::new(THEME_DARK.text_base, THEME_DARK.bg_prompt);
         let ellipsis_style = Style::new(THEME_DARK.text_subtle, THEME_DARK.bg_prompt);
 
@@ -735,7 +744,7 @@ mod tests {
         let output = json!({ "matches": 1, "diff": format!("{}\n", "x".repeat(200)) });
         let line = || format!("{style}  xxxxxxxxxx  ");
         assert_eq!(
-            render(&renderer, 14, &input, &output).unwrap(),
+            render(&renderer, &dir, 14, &input, &output).unwrap(),
             [
                 format!("{style}              "),
                 format!("{style}  Edited a.t  "),
@@ -752,11 +761,11 @@ mod tests {
     fn test_edit_render_interface() {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
-        let renderer = EditRenderer::new(&app.tool_create_args());
+        let renderer = EditRenderer;
         let input = json!({ "filepath": dir.path().join("a.txt").to_string_lossy() });
 
         let output = json!({ "matches": 3, "line_ending": "crlf", "diff": "-two\n+TWO\n" });
-        let result = renderer.render_to_model(&info(&input, &output)).unwrap();
+        let result = renderer.render_to_model(&info(&dir, &input, &output)).unwrap();
         assert_eq!(
             result.content,
             vec![ToolOutputContent::Text {
@@ -766,7 +775,7 @@ mod tests {
 
         // Zero matches is reported to the model.
         let result = renderer
-            .render_to_model(&info(&input, &json!({ "matches": 0, "line_ending": "lf", "diff": "" })))
+            .render_to_model(&info(&dir, &input, &json!({ "matches": 0, "line_ending": "lf", "diff": "" })))
             .unwrap();
         assert_eq!(
             result.content,
@@ -777,20 +786,19 @@ mod tests {
 
         // Errors render as a single text item.
         let result = renderer
-            .render_to_model(&info(&input, &json!({ "error": "boom" })))
+            .render_to_model(&info(&dir, &input, &json!({ "error": "boom" })))
             .unwrap();
         assert_eq!(
             result.content,
             vec![ToolOutputContent::Text { text: Cow::Owned("error: boom".into()) }]
         );
 
-        assert!(renderer.render_to_model(&info(&input, &json!({}))).is_err());
+        assert!(renderer.render_to_model(&info(&dir, &input, &json!({}))).is_err());
     }
 
     #[test]
     fn test_query() {
-        let app = App::new().unwrap();
-        let tool = EditTool::new(&app.tool_create_args());
+        let tool = EditTool::new();
         assert_eq!(
             tool.query("/").unwrap(),
             json!({

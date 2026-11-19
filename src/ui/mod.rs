@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use crate::cwd::Cwd;
 use crate::tools::ToolRegistry;
 
 pub mod canvas;
@@ -29,16 +30,22 @@ pub use component::Component;
 #[derive(Clone, Debug)]
 pub struct UiContext {
     tools: Arc<ToolRegistry>,
+    cwd: Arc<Cwd>,
 }
 
 impl UiContext {
     /// Creates a context sharing the given tool registry.
-    pub fn new(tools: Arc<ToolRegistry>) -> Self {
-        Self { tools }
+    pub fn new(tools: Arc<ToolRegistry>, cwd: Arc<Cwd>) -> Self {
+        Self { tools, cwd }
     }
 
     /// Returns the tool registry.
     pub fn tools(&self) -> &Arc<ToolRegistry> {
         &self.tools
+    }
+
+    /// Returns the current working directory.
+    pub fn cwd(&self) -> &Arc<Cwd> {
+        &self.cwd
     }
 }

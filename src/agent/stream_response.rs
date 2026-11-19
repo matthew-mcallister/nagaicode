@@ -47,6 +47,7 @@ impl StreamResponse {
         })?;
         let messages = build_history(
             context.tool_registry(),
+            context.cwd(),
             &system_prompt_parts,
             &history,
             interface.supports_reasoning_input(),

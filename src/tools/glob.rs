@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::path::Path;
-use std::sync::Arc;
 
 use anyhow::anyhow;
 use futures::future::BoxFuture;
@@ -8,27 +7,22 @@ use nglob::walker::tokio::glob;
 use nglob::{GlobConfig, Pattern};
 use serde_json::{Value, json};
 
-use crate::cwd::Cwd;
 use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolRenderer};
 use crate::ui::render_item::{SystemRenderItem, RenderItem};
 
 /// Searches for files and directories using glob patterns.
 #[derive(Debug)]
 pub struct GlobTool {
-    cwd: Arc<Cwd>,
     input_schema: Value,
 }
 
 impl GlobTool {
-    /// Creates a tool that searches for files, rooting relative patterns at
-    /// `cwd`.
-    pub fn new(args: &ToolCreateArgs<'_>) -> Self {
+    pub fn new() -> Self {
         Self {
-            cwd: Arc::clone(args.cwd),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -40,6 +34,12 @@ impl GlobTool {
                 "additionalProperties": false,
             }),
         }
+    }
+}
+
+impl Default for GlobTool {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -120,7 +120,7 @@ impl Tool for GlobTool {
             let rooted = if Path::new(pattern).is_absolute() {
                 pattern.to_owned()
             } else {
-                let mut cwd = self.cwd.to_string_lossy().to_string();
+                let mut cwd = info.cwd.to_string_lossy().to_string();
                 if !cwd.ends_with(std::path::MAIN_SEPARATOR) {
                     cwd.push(std::path::MAIN_SEPARATOR);
                 }
@@ -136,7 +136,7 @@ impl Tool for GlobTool {
             for entry in result.results() {
                 match entry {
                     Ok(entry) => {
-                        let path = display_path(&**self.cwd, &entry.path);
+                        let path = display_path(info.cwd, &entry.path);
                         if path.is_empty() {
                             continue;
                         }
@@ -253,8 +253,11 @@ fn display_path(cwd: &Path, path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::app::App;
+    use crate::cwd::Cwd;
 
     fn write(dir: &Cwd, name: &str) {
         let path = dir.path().join(name);
@@ -262,10 +265,11 @@ mod tests {
         std::fs::write(&path, "").unwrap();
     }
 
-    async fn glob_paths(tool: &GlobTool, match_type: &str) -> Vec<String> {
+    async fn glob_paths(tool: &GlobTool, cwd: &Path, match_type: &str) -> Vec<String> {
         let out = tool
             .call(ToolCallInfo {
                 session_id: 1,
+                cwd,
                 tool_name: "glob",
                 input: &json!({ "pattern": "**", "match": match_type, "max_results": 100 }),
             })
@@ -289,15 +293,15 @@ mod tests {
         write(&dir, "a.txt");
         write(&dir, "src/b.jpg");
         write(&dir, "src/c.txt");
-        let tool = GlobTool::new(&app.tool_create_args());
+        let tool = GlobTool::new();
 
         assert_eq!(
-            glob_paths(&tool, "files").await,
+            glob_paths(&tool, &dir, "files").await,
             ["a.txt", "src/b.jpg", "src/c.txt"]
         );
-        assert_eq!(glob_paths(&tool, "directories").await, ["src/"]);
+        assert_eq!(glob_paths(&tool, &dir, "directories").await, ["src/"]);
         assert_eq!(
-            glob_paths(&tool, "all").await,
+            glob_paths(&tool, &dir, "all").await,
             ["a.txt", "src/", "src/b.jpg", "src/c.txt"]
         );
     }

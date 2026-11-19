@@ -212,6 +212,7 @@ impl DataQuery for McpTool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::atomic::AtomicU64;
     use std::time::Duration;
 
@@ -272,7 +273,7 @@ mod tests {
         });
         responses.send(Ok(ResponseBody::Result(result.clone()))).unwrap();
         let output = tool
-            .call(ToolCallInfo { session_id: 1, tool_name: "echo", input: &input })
+            .call(ToolCallInfo { session_id: 1, cwd: Path::new(""), tool_name: "echo", input: &input })
             .await
             .unwrap();
         assert_eq!(output, result);
@@ -298,7 +299,7 @@ mod tests {
             })))
             .unwrap();
         let error = tool
-            .call(ToolCallInfo { session_id: 1, tool_name: "echo", input: &input })
+            .call(ToolCallInfo { session_id: 1, cwd: Path::new(""), tool_name: "echo", input: &input })
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "code -32602: bad params");
@@ -357,7 +358,7 @@ mod tests {
     }
 
     fn info<'a>(args: &'a Value, output: &'a Value) -> ToolRenderInfo<'a> {
-        ToolRenderInfo { tool_name: "mcp__test", args, output }
+        ToolRenderInfo { tool_name: "mcp__test", cwd: Path::new(""), args, output }
     }
 
     fn text(text: &str) -> InterfaceToolOutputContent<'static> {

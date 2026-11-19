@@ -182,11 +182,10 @@ impl App {
         let mut conn = crate::db::open(&db_url)?;
         let cwd = Arc::new(crate::cwd::cwd());
         let args = ToolCreateArgs {
-            cwd: &cwd,
             client: &client,
         };
         let tool_registry = Arc::new(ToolRegistry::new(&args));
-        let ui = UiContext::new(Arc::clone(&tool_registry));
+        let ui = UiContext::new(Arc::clone(&tool_registry), Arc::clone(&cwd));
         let mut chat = Chat::new(&ui, w, h, theme);
         chat.handle_update(Update::SystemMessage(WELCOME));
         let settings = Settings::open(&db_url)?;
@@ -244,7 +243,6 @@ impl App {
     /// Returns args for constructing tools using the app's dependencies.
     pub fn tool_create_args(&self) -> ToolCreateArgs<'_> {
         ToolCreateArgs {
-            cwd: &self.cwd,
             client: &self.client,
         }
     }
@@ -499,7 +497,7 @@ impl App {
         self.session = None;
         self.rewind_item_id = None;
         let (w, h) = self.terminal.size()?;
-        let ui = UiContext::new(Arc::clone(&self.tool_registry));
+        let ui = UiContext::new(Arc::clone(&self.tool_registry), Arc::clone(&self.cwd));
         self.chat = Chat::new(&ui, w, h, self.theme);
         Ok(())
     }

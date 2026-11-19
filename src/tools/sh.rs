@@ -1,17 +1,15 @@
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use anyhow::anyhow;
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
-use crate::cwd::Cwd;
 use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
 use crate::shell;
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolRenderer};
 use crate::ui::markdown::ResumePoint;
 use crate::ui::render_item::RenderItem;
 use crate::ui::style::{Style, Theme};
@@ -21,7 +19,6 @@ use crate::ui::text::{Row, SPACES, ellipsize, wrap_line_naive};
 /// Runs shell commands on the host system.
 #[derive(Debug)]
 pub struct ShTool {
-    cwd: Arc<Cwd>,
     input_schema: Value,
 }
 
@@ -33,10 +30,8 @@ const DESCRIPTION: &str =
     "Run a shell command on the host system. Equivalent to `powershell -C 'command'`.";
 
 impl ShTool {
-    /// Creates a tool that runs shell commands within `cwd`.
-    pub fn new(args: &ToolCreateArgs<'_>) -> Self {
+    pub fn new() -> Self {
         Self {
-            cwd: Arc::clone(args.cwd),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -46,6 +41,12 @@ impl ShTool {
                 "additionalProperties": false,
             }),
         }
+    }
+}
+
+impl Default for ShTool {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -93,7 +94,7 @@ impl Tool for ShTool {
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("invalid arguments for 'sh': expected {{\"command\": \"...\"}}"))?;
             let output = shell::command(cmd)
-                .current_dir(&**self.cwd)
+                .current_dir(info.cwd)
                 .output()
                 .await
                 .map_err(|e| anyhow!("failed to run '{}': {e}", shell::program()))?;
@@ -274,6 +275,9 @@ fn render_sh_stdout(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
     use super::*;
     use crate::app::App;
     use crate::query::QueryError;
@@ -282,7 +286,7 @@ mod tests {
     use crate::ui::style::THEME_DARK;
 
     fn render(width: usize, input: &Value, output: &Value) -> AnyResult<String> {
-        let info = ToolRenderInfo { tool_name: "sh", args: input, output };
+        let info = ToolRenderInfo { tool_name: "sh", cwd: Path::new(""), args: input, output };
         let item = ShRenderer.render_to_ui(&info)?;
         let (mut lines, _) = item.render(&THEME_DARK, width, Default::default());
         Ok(render_canvas(&mut lines[..]))
@@ -373,7 +377,7 @@ mod tests {
     async fn test_sh_tool() {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
-        let tool = ShTool::new(&app.tool_create_args());
+        let tool = ShTool::new();
 
         assert_eq!(tool.name(), "sh");
         assert_eq!(
@@ -386,26 +390,26 @@ mod tests {
             })
         );
 
-        assert!(tool.call(ToolCallInfo { session_id: 1, tool_name: "sh", input: &json!({}) }).await.is_err());
-        assert!(tool.call(ToolCallInfo { session_id: 1, tool_name: "sh", input: &json!({"command": 123}) }).await.is_err());
+        assert!(tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "sh", input: &json!({}) }).await.is_err());
+        assert!(tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "sh", input: &json!({"command": 123}) }).await.is_err());
 
-        let out = tool.call(ToolCallInfo { session_id: 1, tool_name: "sh", input: &json!({"command": "echo hello"}) }).await.unwrap();
+        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "sh", input: &json!({"command": "echo hello"}) }).await.unwrap();
         assert_eq!(out["stderr"], json!(""));
         assert_eq!(out["return_code"], json!(0));
         assert_eq!(normalize(out["stdout"].as_str().unwrap()), "hello\n");
 
-        let out = tool.call(ToolCallInfo { session_id: 1, tool_name: "sh", input: &json!({"command": "no_such_command_xyz"}) }).await.unwrap();
+        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "sh", input: &json!({"command": "no_such_command_xyz"}) }).await.unwrap();
         assert_ne!(out["return_code"], json!(0));
         assert!(!out["stderr"].as_str().unwrap().is_empty());
 
         // Commands run within the tool's cwd.
-        let out = tool.call(ToolCallInfo { session_id: 1, tool_name: "sh", input: &json!({"command": "echo hi > out.txt"}) }).await.unwrap();
+        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "sh", input: &json!({"command": "echo hi > out.txt"}) }).await.unwrap();
         assert_eq!(out["return_code"], json!(0));
         assert!(dir.path().join("out.txt").exists());
 
         let input = json!({});
         let output = json!({"stdout": "hi", "stderr": "", "return_code": 0});
-        let info = ToolRenderInfo { tool_name: "sh", args: &input, output: &output };
+        let info = ToolRenderInfo { tool_name: "sh", cwd: &dir, args: &input, output: &output };
         let result = ShRenderer.render_to_model(&info).unwrap();
         assert_eq!(
             result.content,

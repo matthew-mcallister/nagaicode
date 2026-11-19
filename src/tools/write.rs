@@ -1,32 +1,26 @@
 use std::borrow::Cow;
 use std::path::Path;
-use std::sync::Arc;
 
 use anyhow::anyhow;
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
-use crate::cwd::Cwd;
 use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolRenderer};
 use crate::ui::render_item::{SystemRenderItem, RenderItem};
 
 /// Creates or overwrites a text file with the given content.
 #[derive(Debug)]
 pub struct WriteTool {
-    cwd: Arc<Cwd>,
     input_schema: Value,
 }
 
 impl WriteTool {
-    /// Creates a tool that writes text files, rendering paths relative to
-    /// `cwd`.
-    pub fn new(args: &ToolCreateArgs<'_>) -> Self {
+    pub fn new() -> Self {
         Self {
-            cwd: Arc::clone(args.cwd),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -37,6 +31,12 @@ impl WriteTool {
                 "additionalProperties": false,
             }),
         }
+    }
+}
+
+impl Default for WriteTool {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -89,7 +89,7 @@ impl Tool for WriteTool {
                 .and_then(Value::as_str)
                 .ok_or_else(invalid)?;
 
-            let path = self.cwd.join(filepath);
+            let path = info.cwd.join(filepath);
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 std::fs::create_dir_all(parent)?;
             }
@@ -102,15 +102,7 @@ impl Tool for WriteTool {
 }
 
 #[derive(Debug)]
-pub struct WriteRenderer {
-    cwd: Arc<Cwd>,
-}
-
-impl WriteRenderer {
-    pub fn new(args: &ToolCreateArgs<'_>) -> Self {
-        Self { cwd: Arc::clone(args.cwd) }
-    }
-}
+pub struct WriteRenderer;
 
 impl DataQuery for WriteRenderer {
     fn query_field<'a>(&'a self, field: &str) -> Result<QueryField<'a>, QueryError> {
@@ -140,7 +132,7 @@ impl ToolRenderer for WriteRenderer {
             .get("created")
             .and_then(Value::as_bool)
             .ok_or_else(|| anyhow!("invalid tool output"))?;
-        let path = display_path(&self.cwd, Path::new(filepath));
+        let path = display_path(info.cwd, Path::new(filepath));
         let message = if created {
             format!("Created {path}")
         } else {
@@ -185,11 +177,11 @@ mod tests {
     #[tokio::test]
     async fn test_write() {
         let app = App::new().unwrap();
-        let tool = WriteTool::new(&app.tool_create_args());
+        let tool = WriteTool::new();
         let path = app.cwd().path().join("a.txt");
 
         let out = tool
-            .call(ToolCallInfo { session_id: 1, tool_name: "write", input: &json!({ "filepath": path.to_string_lossy(), "content": "one\ntwo\n" }) })
+            .call(ToolCallInfo { session_id: 1, cwd: app.cwd(), tool_name: "write", input: &json!({ "filepath": path.to_string_lossy(), "content": "one\ntwo\n" }) })
             .await
             .unwrap();
         assert_eq!(out["created"], json!(true));
@@ -200,12 +192,12 @@ mod tests {
     #[tokio::test]
     async fn test_overwrite() {
         let app = App::new().unwrap();
-        let tool = WriteTool::new(&app.tool_create_args());
+        let tool = WriteTool::new();
         let path = app.cwd().path().join("a.txt");
         std::fs::write(&path, "original").unwrap();
 
         let out = tool
-            .call(ToolCallInfo { session_id: 1, tool_name: "write", input: &json!({ "filepath": path.to_string_lossy(), "content": "replaced\n" }) })
+            .call(ToolCallInfo { session_id: 1, cwd: app.cwd(), tool_name: "write", input: &json!({ "filepath": path.to_string_lossy(), "content": "replaced\n" }) })
             .await
             .unwrap();
         assert_eq!(out["created"], json!(false));
@@ -216,11 +208,11 @@ mod tests {
     #[tokio::test]
     async fn test_write_creates_parent_dirs() {
         let app = App::new().unwrap();
-        let tool = WriteTool::new(&app.tool_create_args());
+        let tool = WriteTool::new();
         let path = app.cwd().path().join("nested").join("dir").join("a.txt");
 
         let out = tool
-            .call(ToolCallInfo { session_id: 1, tool_name: "write", input: &json!({ "filepath": path.to_string_lossy(), "content": "hello" }) })
+            .call(ToolCallInfo { session_id: 1, cwd: app.cwd(), tool_name: "write", input: &json!({ "filepath": path.to_string_lossy(), "content": "hello" }) })
             .await
             .unwrap();
         assert_eq!(out["created"], json!(true));

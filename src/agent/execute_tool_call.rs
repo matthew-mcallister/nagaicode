@@ -21,6 +21,7 @@ impl ExecuteToolCall {
             .tool_registry()
             .call(ToolCallInfo {
                 session_id: self.item.session_id,
+                cwd: context.cwd(),
                 tool_name: &tc.tool_name,
                 input: &tc.args,
             })
