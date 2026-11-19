@@ -10,7 +10,7 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use crate::app::AppEvent;
-use crate::config::Dirs;
+use crate::config::{Config, Dirs};
 use crate::cwd::Cwd;
 use crate::error::AnyResult;
 use crate::tools::ToolRegistry;
@@ -37,6 +37,7 @@ pub struct TaskContext {
     tool_registry: Arc<ToolRegistry>,
     cwd: Arc<Cwd>,
     dirs: Arc<Dirs>,
+    config: Arc<Config>,
 }
 
 impl TaskContext {
@@ -48,6 +49,7 @@ impl TaskContext {
         tool_registry: Arc<ToolRegistry>,
         cwd: Arc<Cwd>,
         dirs: Arc<Dirs>,
+        config: Arc<Config>,
     ) -> Self {
         Self {
             tid_counter,
@@ -58,6 +60,7 @@ impl TaskContext {
             tool_registry,
             cwd,
             dirs,
+            config,
         }
     }
 
@@ -66,12 +69,12 @@ impl TaskContext {
         let _ = self.sender.send(event);
     }
 
-    /// Returns the channel used to send events to the app.
+    /// Returns the channel used by `send` to send events to the app.
     pub fn sender(&self) -> &UnboundedSender<AppEvent> {
         &self.sender
     }
 
-    /// Returns the task's database connection, opening it on first use.
+    /// Returns a database connection which is lazily created on first use.
     pub fn connection(&mut self) -> AnyResult<&mut SqliteConnection> {
         if self.connection.is_none() {
             self.connection = Some(crate::db::open(&self.db_url)?);
@@ -79,22 +82,23 @@ impl TaskContext {
         Ok(self.connection.as_mut().expect("connection opened"))
     }
 
-    /// Returns the tool registry.
     pub fn tool_registry(&self) -> &Arc<ToolRegistry> {
         &self.tool_registry
     }
 
-    /// Returns the current working directory.
     pub fn cwd(&self) -> &Arc<Cwd> {
         &self.cwd
     }
 
-    /// Returns the application's directories.
     pub(crate) fn dirs(&self) -> &Arc<Dirs> {
         &self.dirs
     }
 
-    /// Creates a child context sharing this context's state, using `cancel`.
+    pub(crate) fn config(&self) -> &Arc<Config> {
+        &self.config
+    }
+
+    /// Creates a child context derived from this context
     pub fn fork(&self, cancel: CancellationToken) -> Self {
         Self {
             tid_counter: Arc::clone(&self.tid_counter),
@@ -105,6 +109,7 @@ impl TaskContext {
             tool_registry: Arc::clone(&self.tool_registry),
             cwd: Arc::clone(&self.cwd),
             dirs: Arc::clone(&self.dirs),
+            config: Arc::clone(&self.config),
         }
     }
 

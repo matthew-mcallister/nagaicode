@@ -12,6 +12,7 @@ use tokio::sync::Notify;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::app::AppEvent;
+use crate::config::Config;
 use crate::task::{Task, TaskContext};
 use crate::tools::ToolRegistry;
 use crate::item::{Item, ItemContent, NewItem, ToolCallContent, ToolCompletion, ToolOutput};
@@ -89,13 +90,16 @@ pub fn ui_context() -> UiContext {
 }
 
 pub fn task_context(sender: UnboundedSender<AppEvent>) -> TaskContext {
+    let dirs = Arc::new(crate::config::Dirs::new().unwrap());
+    let config = Arc::new(Config::load(&dirs).unwrap());
     TaskContext::root(
         Arc::new(AtomicU64::new(0)),
         sender,
         crate::db::memory_url(),
         tool_registry(),
         Arc::new(crate::cwd::cwd()),
-        Arc::new(crate::config::Dirs::new().unwrap()),
+        dirs,
+        config,
     )
 }
 

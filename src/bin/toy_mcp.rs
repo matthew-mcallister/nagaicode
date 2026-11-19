@@ -371,7 +371,7 @@ use super::*;
         assert_eq!(result["resultType"], json!("complete"));
         let tools = result["tools"].as_array().unwrap();
         let names: Vec<_> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["timestamp", "echo", "panic", "stall", "abort", "error"]);
+        assert_eq!(names, ["timestamp", "echo", "panic", "stall", "abort", "abort_flaky", "error"]);
         for tool in tools {
             assert!(tool["description"].is_string());
             assert!(tool["inputSchema"].is_object());

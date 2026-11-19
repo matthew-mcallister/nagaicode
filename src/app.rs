@@ -131,7 +131,7 @@ impl Environment {
 }
 
 pub struct App {
-    config: Config,
+    config: Arc<Config>,
     terminal: DefaultTerminal,
     terminal_captured: bool,
     chat: Chat,
@@ -174,7 +174,7 @@ impl App {
             dirs,
         } = env;
         crate::logging::init_logging(&dirs)?;
-        let config = Config::load(&dirs)?;
+        let config = Arc::new(Config::load(&dirs)?);
         let (w, h) = terminal.size()?;
         let theme = &THEME_DARK;
         let (send, recv) = unbounded_channel();
@@ -397,7 +397,7 @@ impl App {
 
     /// Spawns a background task to register tools from configured MCP servers.
     pub fn spawn_register_mcp_servers(&mut self) {
-        self.spawn_background(RegisterMcpServers::new(self.config.clone()));
+        self.spawn_background(RegisterMcpServers::new());
     }
 
     async fn run_event_loop(&mut self) -> AnyResult<()> {
@@ -572,6 +572,7 @@ impl App {
             Arc::clone(&self.tool_registry),
             Arc::clone(&self.cwd),
             Arc::clone(&self.dirs),
+            Arc::clone(&self.config),
         )
     }
 

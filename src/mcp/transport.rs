@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 
-use crate::{config::{McpServerConfig, McpServerConfigType}, json_rpc::{Request, ResponseBody}, mcp::stdio::StdioTransport};
+use crate::{config::{McpServerConfig, McpServerConfigType}, json_rpc::{Request, ResponseBody}, mcp::{McpContext, stdio::StdioTransport}};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TransportError {
@@ -38,10 +38,13 @@ pub(crate) trait Transport: std::fmt::Debug + Send + Sync {
     ) -> BoxFuture<'static, Result<ResponseBody, TransportError>>;
 }
 
-pub(crate) fn make_transport(config: &McpServerConfig) -> Box<dyn Transport> {
+pub(crate) fn make_transport(
+    context: &McpContext<'_>,
+    config: &McpServerConfig,
+) -> Box<dyn Transport> {
     match &config.type_ {
         McpServerConfigType::Stdio => {
-            Box::new(StdioTransport::new(config.name.clone(), &config.command))
+            Box::new(StdioTransport::new(context, config.name.clone(), &config.command))
         },
         McpServerConfigType::Http { url } => todo!(),
     }

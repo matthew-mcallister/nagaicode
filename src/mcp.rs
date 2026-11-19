@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::config::{Config, McpServerConfig};
+use crate::cwd::Cwd;
 use crate::error::AnyResult;
 use crate::json_rpc::{ErrorStd, Request, ResponseBody};
 use crate::mcp::tool::{McpTool, McpToolDef};
@@ -22,6 +23,13 @@ pub(crate) mod tool;
 mod transport;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug)]
+pub(crate) struct McpContext<'a> {
+    pub(crate) cwd: &'a Arc<Cwd>,
+    pub(crate) config: &'a Config,
+    pub(crate) tool_registry: &'a ToolRegistry,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,9 +51,12 @@ pub(crate) struct McpServer {
 }
 
 impl McpServer {
-    fn from_config(config: McpServerConfig) -> Self {
+    fn from_config(
+        context: &McpContext<'_>,
+        config: McpServerConfig,
+    ) -> Self {
         Self {
-            transport: make_transport(&config),
+            transport: make_transport(context, &config),
             config,
             request_id: AtomicU64::new(0),
             timeout: DEFAULT_TIMEOUT,
@@ -109,13 +120,12 @@ impl McpServer {
 /// Registers MCP servers. Servers will be queries in parallel, but results are
 /// processed in the order in which the appear in the configuration file so the
 /// results are deterministic.
-pub(crate) async fn register_mcp_servers(
-    config: &Config,
-    tools: &ToolRegistry,
-) {
+pub(crate) async fn register_mcp_servers(context: McpContext<'_>) {
+    let config = &context.config;
+    let tools = &context.tool_registry;
     let servers: Vec<Arc<McpServer>> = config.mcp.server.iter()
         .filter(|config| config.enabled)
-        .map(|config| Arc::new(McpServer::from_config(config.clone())))
+        .map(|config| Arc::new(McpServer::from_config(&context, config.clone())))
         .collect();
     let discoveries = join_all(servers.iter().map(|server| server.discover())).await;
     for (server, discovery) in servers.iter().zip(discoveries) {
@@ -132,13 +142,11 @@ pub(crate) async fn register_mcp_servers(
 
 /// Background task that registers tools from configured MCP servers.
 #[derive(Debug)]
-pub(crate) struct RegisterMcpServers {
-    config: Config,
-}
+pub(crate) struct RegisterMcpServers {}
 
 impl RegisterMcpServers {
-    pub(crate) fn new(config: Config) -> Self {
-        Self { config }
+    pub(crate) fn new() -> Self {
+        Self {}
     }
 }
 
@@ -146,6 +154,11 @@ impl Task for RegisterMcpServers {
     type Output = ();
 
     async fn run(self, context: &mut TaskContext) {
-        register_mcp_servers(&self.config, context.tool_registry()).await
+        let context = McpContext {
+            cwd: context.cwd(),
+            config: context.config(),
+            tool_registry: context.tool_registry(),
+        };
+        register_mcp_servers(context).await
     }
 }

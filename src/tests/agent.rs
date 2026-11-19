@@ -211,7 +211,7 @@ async fn test_system_prompt() {
     assert_eq!(requests[0].url().as_str(), url);
     let body = request_body_value(&requests[0]);
     let canonical = std::fs::canonicalize(&agents_md).unwrap();
-    let session_id = app.query("/session/id").unwrap().as_i64().unwrap() as i32;
+    let _session_id = app.query("/session/id").unwrap().as_i64().unwrap() as i32;
     assert_eq!(
         body["input"],
         json!([

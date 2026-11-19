@@ -3,14 +3,16 @@ use std::time::Duration;
 
 use fnv::FnvHashMap;
 use futures::future::BoxFuture;
-use log::{debug, error, trace};
+use log::{debug, error};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::oneshot::{Receiver as OneshotReceiver, Sender as OneshotSender, channel};
 use tokio::sync::mpsc::{UnboundedReceiver as Receiver, UnboundedSender as Sender, unbounded_channel};
 use tokio::time::Instant;
 
+use crate::cwd::Cwd;
 use crate::json_rpc::{Request, RequestId, Response, ResponseBody};
+use crate::mcp::McpContext;
 use crate::mcp::transport::{Transport, TransportError};
 
 #[derive(Debug)]
@@ -46,17 +48,18 @@ enum Message {
 
 #[derive(Debug)]
 struct Process {
-    inner: Child,
+    _inner: Child,
     stdout: BufReader<ChildStdout>,
     stdin: BufWriter<ChildStdin>,
 }
 
-fn build_command(args: &[String]) -> Command {
+fn build_command(cwd: &Cwd, args: &[String]) -> Command {
     let mut command = Command::new(&args[0]);
     command.args(&args[1..])
         .stdin(Stdio::piped())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
+        .current_dir(cwd)
         .kill_on_drop(true);
     command
 }
@@ -91,7 +94,7 @@ impl StdioEventLoop {
             self.process = Some(Process {
                 stdin: BufWriter::new(child.stdin.take().unwrap()),
                 stdout: BufReader::new(child.stdout.take().unwrap()),
-                inner: child,
+                _inner: child,
             });
         }
         Ok(())
@@ -251,10 +254,11 @@ pub(crate) struct StdioTransport {
 
 impl StdioTransport {
     pub(crate) fn new(
+        context: &McpContext<'_>,
         name: String,
         command: &[String],
     ) -> Self {
-        let command = build_command(&command);
+        let command = build_command(context.cwd, &command);
         let (event_loop, sender) = StdioEventLoop::new(name, command);
         tokio::task::spawn(event_loop.run());
         Self {
