@@ -16,7 +16,7 @@ use diesel::SqliteConnection;
 use dedent::dedent;
 use fnv::FnvHashSet;
 use futures::{FutureExt, StreamExt, pin_mut};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::Instant;
@@ -40,7 +40,7 @@ use crate::session::Session;
 use crate::settings::{ModelRef, Settings};
 use crate::task::{Task, TaskContext, TaskError, TaskHandle, Tid};
 use crate::terminal::{DefaultTerminal, Terminal};
-use crate::tools::{ToolCreateArgs, ToolRegistry};
+use crate::tools::{ToolCallInfo, ToolCreateArgs, ToolRegistry};
 use crate::ui::Component;
 use crate::ui::canvas::Canvas;
 use crate::ui::chat::{Chat, Update};
@@ -181,10 +181,7 @@ impl App {
         let db_url = crate::db::db_url(&dirs)?;
         let mut conn = crate::db::open(&db_url)?;
         let cwd = Arc::new(crate::cwd::cwd());
-        let args = ToolCreateArgs {
-            client: &client,
-        };
-        let tool_registry = Arc::new(ToolRegistry::new(&args));
+        let tool_registry = Arc::new(ToolRegistry::new(&ToolCreateArgs));
         let ui = UiContext::new(Arc::clone(&tool_registry), Arc::clone(&cwd));
         let mut chat = Chat::new(&ui, w, h, theme);
         chat.handle_update(Update::SystemMessage(WELCOME));
@@ -240,10 +237,23 @@ impl App {
         &self.cwd
     }
 
-    /// Returns args for constructing tools using the app's dependencies.
-    pub fn tool_create_args(&self) -> ToolCreateArgs<'_> {
-        ToolCreateArgs {
+    /// Returns args for constructing tools.
+    pub fn tool_create_args(&self) -> ToolCreateArgs {
+        ToolCreateArgs
+    }
+
+    #[cfg(test)]
+    pub fn tool_call_info<'a>(
+        &'a self,
+        tool_name: &'a str,
+        input: &'a Value,
+    ) -> ToolCallInfo<'a> {
+        ToolCallInfo {
+            session_id: self.session.as_ref().map_or(0, |session| session.id),
+            cwd: &self.cwd,
             client: &self.client,
+            tool_name,
+            input,
         }
     }
 
@@ -568,6 +578,7 @@ impl App {
             self.send.clone(),
             self.db_url.clone(),
             Arc::clone(&self.tool_registry),
+            self.client.clone(),
             Arc::clone(&self.cwd),
             Arc::clone(&self.dirs),
             Arc::clone(&self.config),

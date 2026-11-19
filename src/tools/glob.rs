@@ -11,7 +11,7 @@ use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolRenderer};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
 use crate::ui::render_item::{SystemRenderItem, RenderItem};
 
 /// Searches for files and directories using glob patterns.
@@ -21,7 +21,7 @@ pub struct GlobTool {
 }
 
 impl GlobTool {
-    pub fn new() -> Self {
+    pub fn new(_args: &ToolCreateArgs) -> Self {
         Self {
             input_schema: json!({
                 "type": "object",
@@ -34,12 +34,6 @@ impl GlobTool {
                 "additionalProperties": false,
             }),
         }
-    }
-}
-
-impl Default for GlobTool {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -265,14 +259,12 @@ mod tests {
         std::fs::write(&path, "").unwrap();
     }
 
-    async fn glob_paths(tool: &GlobTool, cwd: &Path, match_type: &str) -> Vec<String> {
+    async fn glob_paths(app: &App, tool: &GlobTool, match_type: &str) -> Vec<String> {
         let out = tool
-            .call(ToolCallInfo {
-                session_id: 1,
-                cwd,
-                tool_name: "glob",
-                input: &json!({ "pattern": "**", "match": match_type, "max_results": 100 }),
-            })
+            .call(app.tool_call_info(
+                "glob",
+                &json!({ "pattern": "**", "match": match_type, "max_results": 100 }),
+            ))
             .await
             .unwrap();
         let mut paths: Vec<String> = out["results"]
@@ -293,15 +285,15 @@ mod tests {
         write(&dir, "a.txt");
         write(&dir, "src/b.jpg");
         write(&dir, "src/c.txt");
-        let tool = GlobTool::new();
+        let tool = GlobTool::new(&app.tool_create_args());
 
         assert_eq!(
-            glob_paths(&tool, &dir, "files").await,
+            glob_paths(&app, &tool, "files").await,
             ["a.txt", "src/b.jpg", "src/c.txt"]
         );
-        assert_eq!(glob_paths(&tool, &dir, "directories").await, ["src/"]);
+        assert_eq!(glob_paths(&app, &tool, "directories").await, ["src/"]);
         assert_eq!(
-            glob_paths(&tool, &dir, "all").await,
+            glob_paths(&app, &tool, "all").await,
             ["a.txt", "src/", "src/b.jpg", "src/c.txt"]
         );
     }

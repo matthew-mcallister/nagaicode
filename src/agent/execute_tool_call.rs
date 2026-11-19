@@ -22,6 +22,7 @@ impl ExecuteToolCall {
             .call(ToolCallInfo {
                 session_id: self.item.session_id,
                 cwd: context.cwd(),
+                client: context.client(),
                 tool_name: &tc.tool_name,
                 input: &tc.args,
             })

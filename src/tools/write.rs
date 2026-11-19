@@ -9,7 +9,7 @@ use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolRenderer};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
 use crate::ui::render_item::{SystemRenderItem, RenderItem};
 
 /// Creates or overwrites a text file with the given content.
@@ -19,7 +19,7 @@ pub struct WriteTool {
 }
 
 impl WriteTool {
-    pub fn new() -> Self {
+    pub fn new(_args: &ToolCreateArgs) -> Self {
         Self {
             input_schema: json!({
                 "type": "object",
@@ -31,12 +31,6 @@ impl WriteTool {
                 "additionalProperties": false,
             }),
         }
-    }
-}
-
-impl Default for WriteTool {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -177,11 +171,11 @@ mod tests {
     #[tokio::test]
     async fn test_write() {
         let app = App::new().unwrap();
-        let tool = WriteTool::new();
+        let tool = WriteTool::new(&app.tool_create_args());
         let path = app.cwd().path().join("a.txt");
 
         let out = tool
-            .call(ToolCallInfo { session_id: 1, cwd: app.cwd(), tool_name: "write", input: &json!({ "filepath": path.to_string_lossy(), "content": "one\ntwo\n" }) })
+            .call(app.tool_call_info("write", &json!({ "filepath": path.to_string_lossy(), "content": "one\ntwo\n" })))
             .await
             .unwrap();
         assert_eq!(out["created"], json!(true));
@@ -192,12 +186,12 @@ mod tests {
     #[tokio::test]
     async fn test_overwrite() {
         let app = App::new().unwrap();
-        let tool = WriteTool::new();
+        let tool = WriteTool::new(&app.tool_create_args());
         let path = app.cwd().path().join("a.txt");
         std::fs::write(&path, "original").unwrap();
 
         let out = tool
-            .call(ToolCallInfo { session_id: 1, cwd: app.cwd(), tool_name: "write", input: &json!({ "filepath": path.to_string_lossy(), "content": "replaced\n" }) })
+            .call(app.tool_call_info("write", &json!({ "filepath": path.to_string_lossy(), "content": "replaced\n" })))
             .await
             .unwrap();
         assert_eq!(out["created"], json!(false));
@@ -208,11 +202,11 @@ mod tests {
     #[tokio::test]
     async fn test_write_creates_parent_dirs() {
         let app = App::new().unwrap();
-        let tool = WriteTool::new();
+        let tool = WriteTool::new(&app.tool_create_args());
         let path = app.cwd().path().join("nested").join("dir").join("a.txt");
 
         let out = tool
-            .call(ToolCallInfo { session_id: 1, cwd: app.cwd(), tool_name: "write", input: &json!({ "filepath": path.to_string_lossy(), "content": "hello" }) })
+            .call(app.tool_call_info("write", &json!({ "filepath": path.to_string_lossy(), "content": "hello" })))
             .await
             .unwrap();
         assert_eq!(out["created"], json!(true));

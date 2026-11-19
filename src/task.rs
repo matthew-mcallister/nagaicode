@@ -13,6 +13,7 @@ use crate::app::AppEvent;
 use crate::config::{Config, Dirs};
 use crate::cwd::Cwd;
 use crate::error::AnyResult;
+use crate::request::DefaultClient;
 use crate::tools::ToolRegistry;
 
 /// Unique identifier for a spawned task.
@@ -35,6 +36,7 @@ pub struct TaskContext {
     db_url: String,
     connection: Option<SqliteConnection>,
     tool_registry: Arc<ToolRegistry>,
+    client: DefaultClient,
     cwd: Arc<Cwd>,
     dirs: Arc<Dirs>,
     config: Arc<Config>,
@@ -42,11 +44,13 @@ pub struct TaskContext {
 
 impl TaskContext {
     /// Creates a root context for spawning top-level tasks.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn root(
         tid_counter: Arc<AtomicU64>,
         sender: UnboundedSender<AppEvent>,
         db_url: String,
         tool_registry: Arc<ToolRegistry>,
+        client: DefaultClient,
         cwd: Arc<Cwd>,
         dirs: Arc<Dirs>,
         config: Arc<Config>,
@@ -58,6 +62,7 @@ impl TaskContext {
             db_url,
             connection: None,
             tool_registry,
+            client,
             cwd,
             dirs,
             config,
@@ -86,6 +91,10 @@ impl TaskContext {
         &self.tool_registry
     }
 
+    pub fn client(&self) -> &DefaultClient {
+        &self.client
+    }
+
     pub fn cwd(&self) -> &Arc<Cwd> {
         &self.cwd
     }
@@ -107,6 +116,7 @@ impl TaskContext {
             db_url: self.db_url.clone(),
             connection: None,
             tool_registry: Arc::clone(&self.tool_registry),
+            client: self.client.clone(),
             cwd: Arc::clone(&self.cwd),
             dirs: Arc::clone(&self.dirs),
             config: Arc::clone(&self.config),

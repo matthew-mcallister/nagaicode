@@ -20,11 +20,7 @@ use crate::session::{Session, Turn, TurnType};
 use crate::ui::UiContext;
 
 pub fn tool_registry() -> Arc<ToolRegistry> {
-    let client = crate::request::DefaultClient::default();
-    let args = crate::tools::ToolCreateArgs {
-        client: &client,
-    };
-    Arc::new(ToolRegistry::new(&args))
+    Arc::new(ToolRegistry::new(&crate::tools::ToolCreateArgs))
 }
 
 pub fn normalize(text: &str) -> String {
@@ -95,6 +91,7 @@ pub fn task_context(sender: UnboundedSender<AppEvent>) -> TaskContext {
         sender,
         crate::db::memory_url(),
         tool_registry(),
+        crate::request::DefaultClient::default(),
         Arc::new(crate::cwd::cwd()),
         dirs,
         config,

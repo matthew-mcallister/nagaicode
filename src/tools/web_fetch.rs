@@ -12,7 +12,7 @@ use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
-use crate::request::{Client, DefaultClient, Response as ResponseTrait};
+use crate::request::{Client, Response as ResponseTrait};
 use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
 use crate::tools::read::paginate;
 use crate::ui::render_item::{RenderItem, SystemRenderItem};
@@ -32,15 +32,12 @@ const MAX_CONTENT_LENGTH: u64 = 1_000_000;
 // TODO: Cache downloaded documents.
 #[derive(Debug)]
 pub struct WebFetchTool {
-    client: DefaultClient,
     input_schema: Value,
 }
 
 impl WebFetchTool {
-    /// Creates a tool that fetches documents using `args.client`.
-    pub fn new(args: &ToolCreateArgs<'_>) -> Self {
+    pub fn new(_args: &ToolCreateArgs) -> Self {
         Self {
-            client: args.client.clone(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -124,7 +121,7 @@ impl Tool for WebFetchTool {
             *request.timeout_mut() = Some(Duration::from_secs(TIMEOUT_SECS));
 
             let start = Instant::now();
-            let response = Client::execute(&self.client, request).await?;
+            let response = Client::execute(info.client, request).await?;
             let status = ResponseTrait::status(&response);
             let version = ResponseTrait::version(&response);
             let headers = header_map_to_json(ResponseTrait::headers(&response));
@@ -341,7 +338,6 @@ mod tests {
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
     use crate::app::App;
-    use crate::request::DefaultClient;
     use crate::request::test_client::{Response, ResponseData};
 
     fn input(url: &str) -> Value {
@@ -352,20 +348,16 @@ mod tests {
         ToolRenderInfo { tool_name: "web_fetch", cwd: Path::new(""), args, output }
     }
 
-    #[derive(Debug)]
     struct Fixture {
-        client: DefaultClient,
+        app: App,
         tool: WebFetchTool,
     }
 
     impl Fixture {
         fn new() -> Self {
-            let mut app = App::new().unwrap();
+            let app = App::new().unwrap();
             let tool = WebFetchTool::new(&app.tool_create_args());
-            Self {
-                tool,
-                client: app.client_mut().clone(),
-            }
+            Self { app, tool }
         }
         
         async fn fetch(
@@ -394,18 +386,13 @@ mod tests {
                     HeaderValue::from_str(value).unwrap(),
                 );
             }
-            self.client.add_response(url, ResponseData::Http(Ok(Response {
+            self.app.client_mut().add_response(url, ResponseData::Http(Ok(Response {
                 body: body.to_owned(),
                 status,
                 headers: header_map,
             })));
             self.tool
-                .call(ToolCallInfo {
-                    session_id: 1,
-                    cwd: Path::new(""),
-                    tool_name: "web_fetch",
-                    input,
-                })
+                .call(self.app.tool_call_info("web_fetch", input))
                 .await
         }
     }

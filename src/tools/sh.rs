@@ -9,7 +9,7 @@ use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
 use crate::shell;
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolRenderer};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
 use crate::ui::markdown::ResumePoint;
 use crate::ui::render_item::RenderItem;
 use crate::ui::style::{Style, Theme};
@@ -30,7 +30,7 @@ const DESCRIPTION: &str =
     "Run a shell command on the host system. Equivalent to `powershell -C 'command'`.";
 
 impl ShTool {
-    pub fn new() -> Self {
+    pub fn new(_args: &ToolCreateArgs) -> Self {
         Self {
             input_schema: json!({
                 "type": "object",
@@ -41,12 +41,6 @@ impl ShTool {
                 "additionalProperties": false,
             }),
         }
-    }
-}
-
-impl Default for ShTool {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -377,7 +371,7 @@ mod tests {
     async fn test_sh_tool() {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
-        let tool = ShTool::new();
+        let tool = ShTool::new(&app.tool_create_args());
 
         assert_eq!(tool.name(), "sh");
         assert_eq!(
@@ -390,20 +384,20 @@ mod tests {
             })
         );
 
-        assert!(tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "sh", input: &json!({}) }).await.is_err());
-        assert!(tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "sh", input: &json!({"command": 123}) }).await.is_err());
+        assert!(tool.call(app.tool_call_info("sh", &json!({}))).await.is_err());
+        assert!(tool.call(app.tool_call_info("sh", &json!({"command": 123}))).await.is_err());
 
-        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "sh", input: &json!({"command": "echo hello"}) }).await.unwrap();
+        let out = tool.call(app.tool_call_info("sh", &json!({"command": "echo hello"}))).await.unwrap();
         assert_eq!(out["stderr"], json!(""));
         assert_eq!(out["return_code"], json!(0));
         assert_eq!(normalize(out["stdout"].as_str().unwrap()), "hello\n");
 
-        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "sh", input: &json!({"command": "no_such_command_xyz"}) }).await.unwrap();
+        let out = tool.call(app.tool_call_info("sh", &json!({"command": "no_such_command_xyz"}))).await.unwrap();
         assert_ne!(out["return_code"], json!(0));
         assert!(!out["stderr"].as_str().unwrap().is_empty());
 
         // Commands run within the tool's cwd.
-        let out = tool.call(ToolCallInfo { session_id: 1, cwd: &dir, tool_name: "sh", input: &json!({"command": "echo hi > out.txt"}) }).await.unwrap();
+        let out = tool.call(app.tool_call_info("sh", &json!({"command": "echo hi > out.txt"}))).await.unwrap();
         assert_eq!(out["return_code"], json!(0));
         assert!(dir.path().join("out.txt").exists());
 

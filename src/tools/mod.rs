@@ -125,14 +125,13 @@ pub struct InterfaceToolOutput {
 
 /// Args passed at tool creation time.
 #[derive(Debug)]
-pub struct ToolCreateArgs<'a> {
-    pub(crate) client: &'a DefaultClient,
-}
+pub struct ToolCreateArgs;
 
 #[derive(Debug)]
 pub struct ToolCallInfo<'a> {
     pub session_id: i32,
     pub cwd: &'a Path,
+    pub client: &'a DefaultClient,
     pub tool_name: &'a str,
     pub input: &'a Value,
 }
@@ -145,18 +144,18 @@ pub struct ToolRegistry {
 }
 
 impl ToolRegistry {
-    pub fn new(args: &ToolCreateArgs<'_>) -> Self {
+    pub fn new(args: &ToolCreateArgs) -> Self {
         let mut this = Self {
             tools: Default::default(),
             renderers: Default::default(),
         };
         
         // Builtin tools
-        this.register(Box::new(sh::ShTool::new()));
-        this.register(Box::new(read::ReadTool::new()));
-        this.register(Box::new(edit::EditTool::new()));
-        this.register(Box::new(write::WriteTool::new()));
-        this.register(Box::new(glob::GlobTool::new()));
+        this.register(Box::new(sh::ShTool::new(args)));
+        this.register(Box::new(read::ReadTool::new(args)));
+        this.register(Box::new(edit::EditTool::new(args)));
+        this.register(Box::new(write::WriteTool::new(args)));
+        this.register(Box::new(glob::GlobTool::new(args)));
         this.register(Box::new(web_fetch::WebFetchTool::new(args)));
 
         // Builtin renderers
@@ -374,26 +373,16 @@ mod tests {
     use serde_json::json;
 
     use crate::app::App;
-    use crate::cwd::Cwd;
     use crate::item::Item;
     use crate::testing::{normalize, session_turn, tool_call};
 
-    fn registry() -> (Arc<ToolRegistry>, Arc<Cwd>) {
-        let app = App::new().unwrap();
-        (app.tool_registry().clone(), Arc::clone(app.cwd()))
-    }
-
     #[tokio::test]
     async fn test_call_tool() {
-        let (registry, cwd) = registry();
+        let app = App::new().unwrap();
+        let registry = app.tool_registry();
 
         let completion = registry
-            .call(ToolCallInfo {
-                session_id: 1,
-                cwd: &cwd,
-                tool_name: "sh",
-                input: &json!({ "command": "echo hi" }),
-            })
+            .call(app.tool_call_info("sh", &json!({ "command": "echo hi" })))
             .await;
         assert_eq!(completion.renderer, "sh");
         let ToolOutput::Completed { value } = &completion.output else {
@@ -406,12 +395,7 @@ mod tests {
         // Failed calls record their error.
         assert_eq!(
             registry
-                .call(ToolCallInfo {
-                    session_id: 1,
-                    cwd: &cwd,
-                    tool_name: "sh",
-                    input: &json!({ "dnammoc": 123 }),
-                })
+                .call(app.tool_call_info("sh", &json!({ "dnammoc": 123 })))
                 .await,
             ToolCompletion {
                 renderer: "sh".to_owned(),
@@ -423,12 +407,7 @@ mod tests {
 
         assert_eq!(
             registry
-                .call(ToolCallInfo {
-                    session_id: 1,
-                    cwd: &cwd,
-                    tool_name: "missing",
-                    input: &json!({}),
-                })
+                .call(app.tool_call_info("missing", &json!({})))
                 .await,
             ToolCompletion {
                 renderer: "unknown".to_owned(),
@@ -439,20 +418,16 @@ mod tests {
 
     #[tokio::test]
     async fn test_call_failure_round_trip() {
-        let (registry, cwd) = registry();
+        let app = App::new().unwrap();
+        let registry = app.tool_registry();
         let mut conn = crate::db::open_new().unwrap();
-        let (session, turn) = session_turn(&mut conn);
+        let (_, turn) = session_turn(&mut conn);
 
         // Tool call expects a string
         let mut item = tool_call(&mut conn, &turn, "sh", "call123", json!({ "command": 123 }), None);
         let tc = item.content.as_tool_call().unwrap();
         let completion = registry
-            .call(ToolCallInfo {
-                session_id: session.id,
-                cwd: &cwd,
-                tool_name: &tc.tool_name,
-                input: &tc.args,
-            })
+            .call(app.tool_call_info(&tc.tool_name, &tc.args))
             .await;
         let error = "invalid arguments for 'sh': expected {\"command\": \"...\"}";
         assert_eq!(
@@ -479,7 +454,8 @@ mod tests {
 
     #[test]
     fn test_list_tools() {
-        let (registry, _cwd) = registry();
+        let app = App::new().unwrap();
+        let registry = app.tool_registry();
         let mut names: Vec<String> = registry.list_tools().iter().map(|t| t.name().to_owned()).collect();
         names.sort();
         assert_eq!(names, ["edit", "glob", "read", "sh", "web_fetch", "write"]);
@@ -494,7 +470,8 @@ mod tests {
 
     #[test]
     fn test_query_registry() {
-        let (registry, _cwd) = registry();
+        let app = App::new().unwrap();
+        let registry = app.tool_registry();
 
         let tools = registry.query("/tools").unwrap();
         let mut names: Vec<&str> = tools.as_object().unwrap().keys().map(|s| s.as_str()).collect();
@@ -518,7 +495,8 @@ mod tests {
 
     #[test]
     fn test_render_unknown() {
-        let (registry, cwd) = registry();
+        let app = App::new().unwrap();
+        let registry = app.tool_registry();
 
         let call = ToolOutputContent {
             tool_name: "missing".into(),
@@ -529,15 +507,16 @@ mod tests {
                 output: ToolOutput::Completed { value: json!({}) },
             },
         };
-        let ui = registry.render_to_ui(&cwd, &call).unwrap();
+        let ui = registry.render_to_ui(app.cwd(), &call).unwrap();
         assert_eq!(ui.query("/type").unwrap(), json!("help"));
-        let out = registry.render_to_interface(&cwd, &call.into_call());
+        let out = registry.render_to_interface(app.cwd(), &call.into_call());
         assert_eq!(out.content.len(), 1);
     }
 
     #[test]
     fn test_render_failed() {
-        let (registry, cwd) = registry();
+        let app = App::new().unwrap();
+        let registry = app.tool_registry();
 
         let call = ToolOutputContent {
             tool_name: "boom".into(),
@@ -548,9 +527,9 @@ mod tests {
                 output: ToolOutput::Failed { error: "boom".to_owned() },
             },
         };
-        let ui = registry.render_to_ui(&cwd, &call).unwrap();
+        let ui = registry.render_to_ui(app.cwd(), &call).unwrap();
         assert_eq!(ui.query("/type").unwrap(), json!("error"));
-        let out = registry.render_to_interface(&cwd, &call.into_call());
+        let out = registry.render_to_interface(app.cwd(), &call.into_call());
         assert_eq!(out.content.len(), 1);
     }
 }

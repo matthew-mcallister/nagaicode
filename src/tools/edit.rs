@@ -10,7 +10,7 @@ use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolRenderer};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
 use crate::ui::markdown::ResumePoint;
 use crate::ui::render_item::{ErrorRenderItem, RenderItem};
 use crate::ui::style::{Style, Theme};
@@ -73,7 +73,7 @@ pub struct EditTool {
 }
 
 impl EditTool {
-    pub fn new() -> Self {
+    pub fn new(_args: &ToolCreateArgs) -> Self {
         Self {
             input_schema: json!({
                 "type": "object",
@@ -87,12 +87,6 @@ impl EditTool {
                 "additionalProperties": false,
             }),
         }
-    }
-}
-
-impl Default for EditTool {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -424,13 +418,8 @@ mod tests {
     }
 
     fn call(app: &App, input: &Value) -> anyhow::Result<Value> {
-        let tool = EditTool::new();
-        futures::executor::block_on(tool.call(ToolCallInfo {
-            session_id: 1,
-            cwd: app.cwd(),
-            tool_name: "edit",
-            input,
-        }))
+        let tool = EditTool::new(&app.tool_create_args());
+        futures::executor::block_on(tool.call(app.tool_call_info("edit", input)))
     }
 
     fn info<'a>(
@@ -458,7 +447,7 @@ mod tests {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
         let path = write(&dir, "a.txt", "one\ntwo\nthree\n");
-        let tool = EditTool::new();
+        let tool = EditTool::new(&app.tool_create_args());
 
         assert_eq!(tool.name(), "edit");
         assert!(tool.is_visible());
@@ -798,7 +787,8 @@ mod tests {
 
     #[test]
     fn test_query() {
-        let tool = EditTool::new();
+        let app = App::new().unwrap();
+        let tool = EditTool::new(&app.tool_create_args());
         assert_eq!(
             tool.query("/").unwrap(),
             json!({

@@ -223,6 +223,20 @@ mod tests {
     use crate::json_rpc::{Error as JsonRpcError, Request as JsonRpcRequest, ResponseBody};
     use crate::mcp::mock::MockTransport;
     use crate::mcp::transport::TransportError;
+    use crate::request::DefaultClient;
+
+    fn call_info<'a>(
+        client: &'a DefaultClient,
+        input: &'a Value,
+    ) -> ToolCallInfo<'a> {
+        ToolCallInfo {
+            session_id: 1,
+            cwd: Path::new(""),
+            client,
+            tool_name: "echo",
+            input,
+        }
+    }
 
     fn mock_server() -> (
         McpServer,
@@ -272,8 +286,9 @@ mod tests {
             "isError": false,
         });
         responses.send(Ok(ResponseBody::Result(result.clone()))).unwrap();
+        let client = DefaultClient::default();
         let output = tool
-            .call(ToolCallInfo { session_id: 1, cwd: Path::new(""), tool_name: "echo", input: &input })
+            .call(call_info(&client, &input))
             .await
             .unwrap();
         assert_eq!(output, result);
@@ -298,8 +313,9 @@ mod tests {
                 data: None,
             })))
             .unwrap();
+        let client = DefaultClient::default();
         let error = tool
-            .call(ToolCallInfo { session_id: 1, cwd: Path::new(""), tool_name: "echo", input: &input })
+            .call(call_info(&client, &input))
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "code -32602: bad params");
