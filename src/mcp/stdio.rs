@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -280,7 +281,7 @@ impl StdioTransport {
 impl Transport for StdioTransport {
     fn request(
         &self,
-        method: String,
+        method: Cow<'static, str>,
         params: Value,
         timeout: Duration,
     ) -> BoxFuture<'static, Result<ResponseBody, TransportError>> {

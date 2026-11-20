@@ -291,7 +291,7 @@ mod tests {
             .unwrap();
         assert_eq!(output, result);
         let request = requests.recv().await.unwrap();
-        assert_eq!(request.method, "tools/call");
+        assert_eq!(request.method.as_ref(), "tools/call");
         assert_eq!(
             request.params,
             json!({ "name": "echo", "arguments": { "text": "hello" } })
@@ -318,7 +318,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.to_string(), "code -32602: bad params");
         let request = requests.recv().await.unwrap();
-        assert_eq!(request.method, "tools/call");
+        assert_eq!(request.method.as_ref(), "tools/call");
         assert_eq!(request.params, json!({ "name": "echo", "arguments": {} }));
     }
 
@@ -332,7 +332,7 @@ mod tests {
             ResponseBody::Result(json!({ "tools": [] }))
         );
         let request = requests.recv().await.unwrap();
-        assert_eq!(request.method, "tools/list");
+        assert_eq!(request.method.as_ref(), "tools/list");
         assert_eq!(request.params, json!({}));
 
         let response = ResponseBody::Error(Error {
@@ -346,7 +346,7 @@ mod tests {
             response,
         );
         let request = requests.recv().await.unwrap();
-        assert_eq!(request.method, "tools/call");
+        assert_eq!(request.method.as_ref(), "tools/call");
         assert_eq!(request.params, json!({ "name": "echo" }));
     }
 
@@ -359,7 +359,7 @@ mod tests {
             TransportError::Timeout,
         );
         let request = requests.recv().await.unwrap();
-        assert_eq!(request.method, "tools/list");
+        assert_eq!(request.method.as_ref(), "tools/list");
 
         // Channel closed -> unrecoverable
         std::mem::drop(responses);
@@ -368,7 +368,7 @@ mod tests {
             TransportError::Unrecoverable,
         );
         let request = requests.recv().await.unwrap();
-        assert_eq!(request.method, "tools/list");
+        assert_eq!(request.method.as_ref(), "tools/list");
     }
 
     fn info<'a>(args: &'a Value, output: &'a Value) -> ToolRenderInfo<'a> {

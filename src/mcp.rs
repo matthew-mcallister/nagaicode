@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -62,7 +63,7 @@ impl McpServer {
 
     async fn request_timeout(
         &self,
-        method: impl Into<String>,
+        method: impl Into<Cow<'static, str>>,
         params: impl Into<Value>,
         timeout: Duration,
     ) -> Result<ResponseBody, TransportError> {
@@ -72,7 +73,7 @@ impl McpServer {
 
     async fn request(
         &self,
-        method: impl Into<String>,
+        method: impl Into<Cow<'static, str>>,
         params: impl Into<Value>,
     ) -> Result<ResponseBody, TransportError> {
         self.request_timeout(method, params, self.timeout).await

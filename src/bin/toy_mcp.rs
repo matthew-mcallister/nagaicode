@@ -43,7 +43,7 @@ impl ToolCall {
 }
 
 async fn handle(request: Request) -> Result<Value, Error> {
-    match request.method.as_str() {
+    match request.method.as_ref() {
         "server/discover" => discover(),
         "tools/list" => list_tools(),
         "tools/call" => call_tool(&request.params).await,
@@ -332,9 +332,9 @@ mod tests {
 
     use super::*;
 
-    fn request(method: &str, params: Value) -> Request {
+    fn request(method: &'static str, params: Value) -> Request {
         Request {
-            method: method.to_owned(),
+            method: method.into(),
             params,
             id: Some(json!(1)),
         }

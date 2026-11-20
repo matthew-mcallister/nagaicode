@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use anyhow::anyhow;
 use fnv::FnvHashMap;
 use futures::future::BoxFuture;
-use reqwest::header::{ACCEPT_ENCODING, USER_AGENT, HeaderMap, HeaderValue};
+use reqwest::header::{ACCEPT_ENCODING, HeaderMap, HeaderValue};
 use reqwest::{Method, Request, Url};
 use serde_json::{Value, json};
 

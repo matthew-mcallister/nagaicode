@@ -16,7 +16,7 @@ use diesel::SqliteConnection;
 use dedent::dedent;
 use fnv::FnvHashSet;
 use futures::{FutureExt, StreamExt, pin_mut};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::Instant;
@@ -40,7 +40,7 @@ use crate::session::Session;
 use crate::settings::{ModelRef, Settings};
 use crate::task::{Task, TaskContext, TaskError, TaskHandle, Tid};
 use crate::terminal::{DefaultTerminal, Terminal};
-use crate::tools::{ToolCallInfo, ToolCreateArgs, ToolRegistry};
+use crate::tools::{ToolCreateArgs, ToolRegistry};
 use crate::ui::Component;
 use crate::ui::canvas::Canvas;
 use crate::ui::chat::{Chat, Update};
@@ -246,9 +246,9 @@ impl App {
     pub fn tool_call_info<'a>(
         &'a self,
         tool_name: &'a str,
-        input: &'a Value,
-    ) -> ToolCallInfo<'a> {
-        ToolCallInfo {
+        input: &'a serde_json::Value,
+    ) -> crate::tools::ToolCallInfo<'a> {
+        crate::tools::ToolCallInfo {
             session_id: self.session.as_ref().map_or(0, |session| session.id),
             cwd: &self.cwd,
             client: &self.client,

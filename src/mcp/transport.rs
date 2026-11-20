@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -36,7 +37,7 @@ pub(crate) trait Transport: std::fmt::Debug + Send + Sync {
     /// 3. Permanent failure (MCP server shutdown)
     fn request(
         &self,
-        method: String,
+        method: Cow<'static, str>,
         params: Value,
         timeout: Duration,
     ) -> BoxFuture<'static, Result<ResponseBody, TransportError>>;

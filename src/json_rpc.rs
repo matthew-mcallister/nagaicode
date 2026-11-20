@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 use serde::ser::SerializeMap;
 use serde_json::Value;
@@ -47,7 +49,7 @@ pub type RequestId = Value;
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 pub struct Request {
-    pub method: String,
+    pub method: Cow<'static, str>,
     #[serde(default)]
     pub params: Value,
     #[serde(default)]

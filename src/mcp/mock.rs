@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -39,7 +40,7 @@ impl MockTransport {
 impl Transport for MockTransport {
     fn request(
         &self,
-        method: String,
+        method: Cow<'static, str>,
         params: Value,
         timeout: Duration,
     ) -> BoxFuture<'static, Result<ResponseBody, TransportError>> {
