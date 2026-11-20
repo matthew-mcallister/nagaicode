@@ -17,7 +17,6 @@ use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, Tool
 use crate::tools::read::paginate;
 use crate::ui::render_item::{RenderItem, SystemRenderItem};
 
-const USER_AGENT_STRING: &str = concat!("nagaicode/", crate::version!());
 const TIMEOUT_SECS: u64 = 120;
 const MAX_CONTENT_LENGTH: u64 = 1_000_000;
 
@@ -117,7 +116,6 @@ impl Tool for WebFetchTool {
 
             let mut request = Request::new(Method::GET, url.clone());
             request.headers_mut().insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
-            request.headers_mut().insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_STRING));
             *request.timeout_mut() = Some(Duration::from_secs(TIMEOUT_SECS));
 
             let start = Instant::now();

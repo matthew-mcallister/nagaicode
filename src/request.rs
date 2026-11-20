@@ -1,5 +1,6 @@
 //! Async HTTP request wrapper library with mock support.
 
+use hyper::header::{HeaderValue, USER_AGENT};
 use reqwest::header::HeaderMap;
 use reqwest_eventsource::{Event, EventSource};
 use futures::{Stream, StreamExt};
@@ -12,6 +13,8 @@ use crate::error::AnyResult;
 pub type DefaultClient = reqwest::Client;
 #[cfg(test)]
 pub use self::test_client::DefaultClient;
+
+pub(crate) const USER_AGENT_STRING: &str = concat!("nagaicode/", crate::version!());
 
 /// Wrapper around reqwest's response type.
 pub trait Response: Sized {
@@ -82,7 +85,8 @@ pub trait Client {
 impl Client for reqwest::Client {
     type Response = reqwest::Response;
 
-    async fn execute(&self, request: Request) -> AnyResult<Self::Response> {
+    async fn execute(&self, mut request: Request) -> AnyResult<Self::Response> {
+        request.headers_mut().insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_STRING));
         Ok(self.execute(request).await?)
     }
 

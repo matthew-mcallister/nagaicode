@@ -330,7 +330,7 @@ async fn main() {
 mod tests {
     use nagai::json_rpc::{Error, Request};
 
-use super::*;
+    use super::*;
 
     fn request(method: &str, params: Value) -> Request {
         Request {

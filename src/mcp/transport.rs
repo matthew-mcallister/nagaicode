@@ -1,8 +1,11 @@
 use std::time::Duration;
 
 use futures::future::BoxFuture;
+use serde_json::Value;
 
-use crate::{config::{McpServerConfig, McpServerConfigType}, json_rpc::{Request, ResponseBody}, mcp::{McpContext, stdio::StdioTransport}};
+use crate::config::{McpServerConfig, McpServerConfigType};
+use crate::json_rpc::ResponseBody;
+use crate::mcp::{McpContext, stdio::StdioTransport};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TransportError {
@@ -33,7 +36,8 @@ pub(crate) trait Transport: std::fmt::Debug + Send + Sync {
     /// 3. Permanent failure (MCP server shutdown)
     fn request(
         &self,
-        request: Request,
+        method: String,
+        params: Value,
         timeout: Duration,
     ) -> BoxFuture<'static, Result<ResponseBody, TransportError>>;
 }

@@ -1,9 +1,11 @@
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use fnv::FnvHashMap;
 use futures::future::BoxFuture;
 use log::{debug, error};
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::oneshot::{Receiver as OneshotReceiver, Sender as OneshotSender, channel};
@@ -11,7 +13,7 @@ use tokio::sync::mpsc::{UnboundedReceiver as Receiver, UnboundedSender as Sender
 use tokio::time::Instant;
 
 use crate::cwd::Cwd;
-use crate::json_rpc::{Request, RequestId, Response, ResponseBody};
+use crate::json_rpc::{Request, Response, ResponseBody};
 use crate::mcp::McpContext;
 use crate::mcp::transport::{Transport, TransportError};
 
@@ -42,7 +44,7 @@ enum Message {
     // We rely on clients reporting their own disconnections to avoid timer
     // bookkeeping in the event loop.
     Closed {
-        id: RequestId,
+        id: u64,
     },
 }
 
@@ -72,7 +74,7 @@ struct StdioEventLoop {
     command: Command,
     process: Option<Process>,
     request_channel: Receiver<Message>,
-    response_channels: FnvHashMap<RequestId, OneshotSender<ResponseMessage>>,
+    response_channels: FnvHashMap<u64, OneshotSender<ResponseMessage>>,
 }
 
 impl StdioEventLoop {
@@ -150,7 +152,7 @@ impl StdioEventLoop {
     async fn handle_message(&mut self, message: Message) -> std::io::Result<()> {
         match message {
             Message::Opened { request, response_channel } => {
-                let Some(id) = request.id.clone() else { return Ok(()) };
+                let Some(id) = request.id.as_ref().and_then(|id| id.as_u64()) else { return Ok(()) };
                 self.response_channels.insert(id, response_channel);
                 self.forward_request(&request).await?;
             },
@@ -172,7 +174,9 @@ impl StdioEventLoop {
 
     async fn handle_response(&mut self, line: &str) -> std::io::Result<()> {
         let response: Response = serde_json::from_str(line)?;
-        if let Some(channel) = self.response_channels.remove(&response.id) {
+        if let Some(id) = response.id.as_u64()
+            && let Some(channel) = self.response_channels.remove(&id)
+        {
             let _ = channel.send(response.body);
         }
         Ok(())
@@ -194,9 +198,9 @@ impl Drop for StdioConnection {
         // We only send a connection close message when dropping if the channel
         // is still open and we haven't received a response.
         if let Some(send) = self.send.take()
-            && let Some(id) = self.request.id.take()
+            && let Some(id) = self.request.id.as_ref()
         {
-            let _ = send.send(Message::Closed { id });
+            let _ = send.send(Message::Closed { id: id.as_u64().unwrap() });
         }
     }
 }
@@ -250,6 +254,7 @@ impl StdioConnection {
 #[derive(Debug)]
 pub(crate) struct StdioTransport {
     sender: Sender<Message>,
+    request_id: AtomicU64,
 }
 
 impl StdioTransport {
@@ -263,16 +268,27 @@ impl StdioTransport {
         tokio::task::spawn(event_loop.run());
         Self {
             sender,
+            request_id: AtomicU64::new(1),
         }
+    }
+
+    fn next_id(&self) -> u64 {
+        self.request_id.fetch_add(1, Ordering::Relaxed)
     }
 }
 
 impl Transport for StdioTransport {
     fn request(
         &self,
-        request: Request,
+        method: String,
+        params: Value,
         timeout: Duration,
     ) -> BoxFuture<'static, Result<ResponseBody, TransportError>> {
+        let request = Request {
+            method,
+            params,
+            id: Some(self.next_id().into()),
+        };
         Box::pin(StdioConnection::new(
             self.sender.clone(),
             request,

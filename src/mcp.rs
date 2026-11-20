@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures::future::join_all;
@@ -10,7 +9,7 @@ use serde_json::{Value, json};
 use crate::config::{Config, McpServerConfig};
 use crate::cwd::Cwd;
 use crate::error::AnyResult;
-use crate::json_rpc::{ErrorStd, Request, ResponseBody};
+use crate::json_rpc::{ErrorStd, ResponseBody};
 use crate::mcp::tool::{McpTool, McpToolDef};
 use crate::mcp::transport::{Transport, TransportError, make_transport};
 use crate::task::{Task, TaskContext};
@@ -46,7 +45,6 @@ struct McpDiscoveryInfo {
 pub(crate) struct McpServer {
     config: McpServerConfig,
     transport: Box<dyn Transport>,
-    request_id: AtomicU64,
     timeout: Duration,
 }
 
@@ -58,7 +56,6 @@ impl McpServer {
         Self {
             transport: make_transport(context, &config),
             config,
-            request_id: AtomicU64::new(0),
             timeout: DEFAULT_TIMEOUT,
         }
     }
@@ -69,13 +66,7 @@ impl McpServer {
         params: impl Into<Value>,
         timeout: Duration,
     ) -> Result<ResponseBody, TransportError> {
-        let id = self.request_id.fetch_add(1, Ordering::Relaxed);
-        let request = Request {
-            method: method.into(),
-            params: params.into(),
-            id: Some(json!(id)),
-        };
-        let future = self.transport.request(request, timeout);
+        let future = self.transport.request(method.into(), params.into(), timeout);
         future.await
     }
 

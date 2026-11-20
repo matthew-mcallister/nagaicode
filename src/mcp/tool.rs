@@ -213,14 +213,13 @@ impl DataQuery for McpTool {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::atomic::AtomicU64;
     use std::time::Duration;
 
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
     use super::*;
     use crate::config::{McpServerConfig, McpServerConfigType};
-    use crate::json_rpc::{Error as JsonRpcError, Request as JsonRpcRequest, ResponseBody};
+    use crate::json_rpc::{Error, Request, ResponseBody};
     use crate::mcp::mock::MockTransport;
     use crate::mcp::transport::TransportError;
     use crate::request::DefaultClient;
@@ -241,7 +240,7 @@ mod tests {
     fn mock_server() -> (
         McpServer,
         UnboundedSender<Result<ResponseBody, TransportError>>,
-        UnboundedReceiver<JsonRpcRequest>,
+        UnboundedReceiver<Request>,
     ) {
         let (request_sender, request_receiver) = unbounded_channel();
         let (response_sender, response_receiver) = unbounded_channel();
@@ -256,7 +255,6 @@ mod tests {
         let server = McpServer {
             config,
             transport: Box::new(MockTransport::new(response_receiver, request_sender)),
-            request_id: AtomicU64::new(0),
             timeout: Duration::from_millis(100),
         };
         (server, response_sender, request_receiver)
@@ -307,7 +305,7 @@ mod tests {
         let tool = mock_tool(server);
         let input = json!({});
         responses
-            .send(Ok(ResponseBody::Error(JsonRpcError {
+            .send(Ok(ResponseBody::Error(Error {
                 code: -32602,
                 message: "bad params".to_owned(),
                 data: None,
@@ -337,7 +335,7 @@ mod tests {
         assert_eq!(request.method, "tools/list");
         assert_eq!(request.params, json!({}));
 
-        let response = ResponseBody::Error(JsonRpcError {
+        let response = ResponseBody::Error(Error {
             code: -32602,
             message: "bad params".to_owned(),
             data: None,
