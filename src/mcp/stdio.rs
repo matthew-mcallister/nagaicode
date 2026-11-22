@@ -357,10 +357,13 @@ mod tests {
 
     use serde_json::json;
 
-    use crate::config::{Config, McpServerConfig, McpServerConfigType};
+    use crate::config::{Config, McpConfig, McpServerConfig, McpServerConfigType};
+    use crate::cwd::Cwd;
+    use crate::item::ToolOutput;
     use crate::json_rpc::ResponseBody;
-    use crate::mcp::{McpContext, McpServer};
-    use crate::tools::{ToolCreateArgs, ToolRegistry};
+    use crate::mcp::{McpContext, McpServer, register_mcp_servers};
+    use crate::request::DefaultClient;
+    use crate::tools::{ToolCallInfo, ToolCreateArgs, ToolRegistry};
 
     fn toy_mcp_command() -> Vec<String> {
         vec![
@@ -385,6 +388,28 @@ mod tests {
             include: None,
             exclude: Vec::new(),
         })
+    }
+
+    async fn register_tools(cwd: &Path) -> ToolRegistry {
+        let config = Config {
+            mcp: McpConfig {
+                server: vec![McpServerConfig {
+                    name: "toy_mcp".to_owned(),
+                    type_: McpServerConfigType::Stdio,
+                    enabled: true,
+                    command: toy_mcp_command(),
+                    include: None,
+                    exclude: Vec::new(),
+                }],
+            },
+        };
+        let tool_registry = ToolRegistry::new(&ToolCreateArgs);
+        register_mcp_servers(McpContext {
+            cwd,
+            config: &config,
+            tool_registry: &tool_registry,
+        }).await;
+        tool_registry
     }
 
     #[tokio::test]
@@ -424,5 +449,42 @@ mod tests {
         assert_eq!(error.message, "boom");
 
         assert!(server.call_tool("abort", json!({}), timeout).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_mcp_tool() {
+        let cwd_owned = Cwd::new();
+        let cwd: &Path = &*cwd_owned;
+        let tool_registry = register_tools(cwd).await;
+
+        let client = DefaultClient::default();
+
+        let echo_input = json!({ "foo": "bar" });
+        let completion = tool_registry.call(ToolCallInfo {
+            session_id: 1,
+            cwd,
+            client: &client,
+            tool_name: "echo",
+            input: &echo_input,
+        }).await;
+        let value = match completion.output {
+            ToolOutput::Completed { value } => value,
+            output => panic!("unexpected output: {output:?}"),
+        };
+        assert_eq!(value["structuredContent"], json!({ "foo": "bar" }));
+
+        let error_input = json!({ "code": -32000, "message": "boom" });
+        let completion = tool_registry.call(ToolCallInfo {
+            session_id: 1,
+            cwd,
+            client: &client,
+            tool_name: "error",
+            input: &error_input,
+        }).await;
+        let error = match completion.output {
+            ToolOutput::Failed { error } => error,
+            output => panic!("unexpected output: {output:?}"),
+        };
+        assert_eq!(error, "code -32000: boom");
     }
 }
