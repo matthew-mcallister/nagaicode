@@ -1,17 +1,14 @@
 #![cfg(test)]
 
-use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use futures::future::BoxFuture;
-use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::json_rpc::{Request, ResponseBody};
-use crate::mcp::transport::{Transport, TransportError};
+use crate::mcp::transport::{Transport, TransportError, TransportRequest};
 
 #[derive(Debug)]
 pub(crate) struct MockTransport {
@@ -40,25 +37,23 @@ impl MockTransport {
 impl Transport for MockTransport {
     fn request(
         &self,
-        method: Cow<'static, str>,
-        params: Value,
-        timeout: Duration,
+        request: TransportRequest,
     ) -> BoxFuture<'static, Result<ResponseBody, TransportError>> {
         let requests = self.requests.clone();
         let responses = Arc::clone(&self.responses);
-        let request = Request { 
-            method,
-            params,
+        let jrpc_request = Request { 
+            method: request.method,
+            params: request.params,
             id: Some(self.next_id().into()),
         };
         Box::pin(async move {
-            if requests.send(request).is_err() {
-                return Err(TransportError::Unrecoverable);
+            if requests.send(jrpc_request).is_err() {
+                return Err(TransportError::Terminated);
             }
             let mut responses = responses.lock().await;
-            match tokio::time::timeout(timeout, responses.recv()).await {
+            match tokio::time::timeout(request.timeout, responses.recv()).await {
                 Ok(Some(response)) => response,
-                Ok(None) => Err(TransportError::Unrecoverable),
+                Ok(None) => Err(TransportError::Terminated),
                 Err(_) => Err(TransportError::Timeout),
             }
         })

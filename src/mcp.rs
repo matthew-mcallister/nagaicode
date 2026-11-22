@@ -1,18 +1,17 @@
-use std::borrow::Cow;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::join_all;
 use log::{error, debug};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::config::{Config, McpServerConfig};
-use crate::cwd::Cwd;
 use crate::error::AnyResult;
 use crate::json_rpc::{ErrorStd, ResponseBody};
 use crate::mcp::tool::{McpTool, McpToolDef};
-use crate::mcp::transport::{Transport, TransportError, make_transport};
+use crate::mcp::transport::{Transport, TransportError, TransportRequest, make_transport};
 use crate::task::{Task, TaskContext};
 use crate::tools::ToolRegistry;
 
@@ -22,11 +21,9 @@ mod stdio;
 pub(crate) mod tool;
 mod transport;
 
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-
 #[derive(Debug)]
 pub(crate) struct McpContext<'a> {
-    pub(crate) cwd: &'a Arc<Cwd>,
+    pub(crate) cwd: &'a Path,
     pub(crate) config: &'a Config,
     pub(crate) tool_registry: &'a ToolRegistry,
 }
@@ -57,30 +54,21 @@ impl McpServer {
         Self {
             transport: make_transport(context, &config),
             config,
-            timeout: DEFAULT_TIMEOUT,
+            timeout: Duration::from_secs(30),
         }
     }
 
-    async fn request_timeout(
-        &self,
-        method: impl Into<Cow<'static, str>>,
-        params: impl Into<Value>,
-        timeout: Duration,
-    ) -> Result<ResponseBody, TransportError> {
-        let future = self.transport.request(method.into(), params.into(), timeout);
-        future.await
-    }
-
-    async fn request(
-        &self,
-        method: impl Into<Cow<'static, str>>,
-        params: impl Into<Value>,
-    ) -> Result<ResponseBody, TransportError> {
-        self.request_timeout(method, params, self.timeout).await
+    async fn request(&self, request: TransportRequest) -> Result<ResponseBody, TransportError> {
+        self.transport.request(request).await
     }
 
     async fn list_tools(&self) -> AnyResult<ToolsListResult> {
-        let body = self.request("tools/list", json!({})).await?;
+        let body = self.request(TransportRequest {
+            method: "tools/list".into(),
+            params: json!({}),
+            timeout: self.timeout,
+            retry: true,
+        }).await?;
         let result = match body {
             ResponseBody::Result(result) => result,
             ResponseBody::Error(e) => Err(ErrorStd(e))?,

@@ -13,6 +13,7 @@ use crate::interface::ToolOutputContent as InterfaceToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::json_rpc::{ErrorStd, ResponseBody};
 use crate::mcp::McpServer;
+use crate::mcp::transport::TransportRequest;
 use crate::query::{DataQuery, QueryError, QueryField};
 use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolRenderer};
 use crate::ui::render_item::{RenderItem, SystemRenderItem};
@@ -188,7 +189,13 @@ impl Tool for McpTool {
                 "name": self.def.name,
                 "arguments": info.input,
             });
-            match self.server.request_timeout("tools/call", params, self.timeout).await? {
+            let response = self.server.request(TransportRequest {
+                method: "tools/call".into(),
+                params,
+                timeout: self.timeout,
+                retry: false,
+            }).await?;
+            match response {
                 ResponseBody::Result(result) => Ok(result),
                 ResponseBody::Error(e) => Err(ErrorStd(e).into()),
             }
@@ -274,6 +281,19 @@ mod tests {
         }
     }
 
+    async fn make_request(
+        server: &McpServer,
+        method: &'static str,
+        params: impl Into<Value>,
+    ) -> Result<ResponseBody, TransportError> {
+        server.request(TransportRequest {
+            method: method.into(),
+            params: params.into(),
+            timeout: Duration::from_millis(100),
+            retry: false,
+        }).await
+    }
+
     #[tokio::test]
     async fn test_tool_call() {
         let (server, responses, mut requests) = mock_server();
@@ -328,7 +348,7 @@ mod tests {
 
         responses.send(Ok(ResponseBody::Result(json!({ "tools": [] })))).unwrap();
         assert_eq!(
-            server.request("tools/list", json!({})).await.unwrap(),
+            make_request(&server, "tools/list", json!({})).await.unwrap(),
             ResponseBody::Result(json!({ "tools": [] }))
         );
         let request = requests.recv().await.unwrap();
@@ -342,7 +362,7 @@ mod tests {
         });
         responses.send(Ok(response.clone())).unwrap();
         assert_eq!(
-            server.request("tools/call", json!({ "name": "echo" })).await.unwrap(),
+            make_request(&server, "tools/call", json!({ "name": "echo" })).await.unwrap(),
             response,
         );
         let request = requests.recv().await.unwrap();
@@ -355,17 +375,17 @@ mod tests {
         // No responses on channel -> timeout
         let (server, responses, mut requests) = mock_server();
         assert_eq!(
-            server.request("tools/list", json!({})).await.unwrap_err(),
+            make_request(&server, "tools/list", json!({})).await.unwrap_err(),
             TransportError::Timeout,
         );
         let request = requests.recv().await.unwrap();
         assert_eq!(request.method.as_ref(), "tools/list");
 
-        // Channel closed -> unrecoverable
+        // Channel closed -> terminated
         std::mem::drop(responses);
         assert_eq!(
-            server.request("tools/list", json!({})).await.unwrap_err(),
-            TransportError::Unrecoverable,
+            make_request(&server, "tools/list", json!({})).await.unwrap_err(),
+            TransportError::Terminated,
         );
         let request = requests.recv().await.unwrap();
         assert_eq!(request.method.as_ref(), "tools/list");

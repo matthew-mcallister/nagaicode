@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -6,31 +6,51 @@ use std::time::Duration;
 use fnv::FnvHashMap;
 use futures::future::BoxFuture;
 use log::{debug, error};
-use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::oneshot::{Receiver as OneshotReceiver, Sender as OneshotSender, channel};
+use tokio::sync::oneshot::error::RecvError as OneshotRecvError;
 use tokio::sync::mpsc::{UnboundedReceiver as Receiver, UnboundedSender as Sender, unbounded_channel};
 use tokio::time::Instant;
+use tokio::time::error::Elapsed;
 
-use crate::cwd::Cwd;
 use crate::json_rpc::{Request, Response, ResponseBody};
 use crate::mcp::McpContext;
-use crate::mcp::transport::{Transport, TransportError};
+use crate::mcp::transport::{Transport, TransportError, TransportRequest};
 
 #[derive(Debug)]
-enum ReceiveError {
+pub(crate) enum StdioError {
+    PipeError(std::io::Error),
+    ProtocolError(serde_json::Error),
+    /// Message wasn't sent and can be retried
+    NotSent,
     Terminated,
-    Temporary(std::io::Error),
 }
 
-impl From<std::io::Error> for ReceiveError {
+impl From<std::io::Error> for StdioError {
     fn from(value: std::io::Error) -> Self {
-        Self::Temporary(value)
+        Self::PipeError(value)
     }
 }
 
-type ResponseMessage = ResponseBody;
+impl From<serde_json::Error> for StdioError {
+    fn from(value: serde_json::Error) -> Self {
+        Self::ProtocolError(value)
+    }
+}
+
+impl From<StdioError> for TransportError {
+    fn from(value: StdioError) -> Self {
+        match value {
+            StdioError::PipeError(_) => Self::ConnectionError,
+            StdioError::ProtocolError(_) => Self::ProtocolError,
+            StdioError::NotSent => Self::ConnectionError,
+            StdioError::Terminated => Self::Terminated,
+        }
+    }
+}
+
+type ResponseMessage = Result<ResponseBody, StdioError>;
 
 /// Maximum number of times we will retry a pipe failure (dead process)
 /// before we treat the failure as unrecoverable.
@@ -51,12 +71,18 @@ enum Message {
 
 #[derive(Debug)]
 struct Process {
-    _inner: Child,
+    inner: Child,
     stdout: BufReader<ChildStdout>,
     stdin: BufWriter<ChildStdin>,
 }
 
-fn build_command(cwd: &Cwd, args: &[String]) -> Command {
+impl Process {
+    fn is_alive(&mut self) -> bool {
+        self.inner.try_wait().is_ok()
+    }
+}
+
+fn build_command(cwd: &Path, args: &[String]) -> Command {
     let mut command = Command::new(&args[0]);
     command.args(&args[1..])
         .stdin(Stdio::piped())
@@ -97,7 +123,7 @@ impl StdioEventLoop {
             self.process = Some(Process {
                 stdin: BufWriter::new(child.stdin.take().unwrap()),
                 stdout: BufReader::new(child.stdout.take().unwrap()),
-                _inner: child,
+                inner: child,
             });
         }
         Ok(())
@@ -105,8 +131,11 @@ impl StdioEventLoop {
 
     fn reset(&mut self) {
         self.process = None;
-        // Disconnects all channels, which will cause clients to retry
         self.response_channels.clear();
+    }
+
+    fn is_process_alive(&mut self) -> bool {
+        self.process.as_mut().map_or(false, |proc| proc.is_alive())
     }
 
     async fn run(mut self) {
@@ -114,10 +143,16 @@ impl StdioEventLoop {
             for _ in 0..MAX_PIPE_FAILS {
                 match self.attempt_select().await {
                     Ok(_) => continue 'outer, // Reset pipe fail counter
-                    Err(ReceiveError::Temporary(e)) => {
+                    Err(StdioError::PipeError(e)) => {
                         error!("mcp server '{}': {}", self.name, e);
                     },
-                    Err(ReceiveError::Terminated) => {
+                    Err(StdioError::ProtocolError(e)) => {
+                        error!("mcp server '{}': {}", self.name, e);
+                    },
+                    Err(StdioError::NotSent) => {
+                        error!("mcp server '{}': dead subprocess, request not sent", self.name);
+                    }
+                    Err(StdioError::Terminated) => {
                         debug!("mcp server '{}': shutting down", self.name);
                         return;
                     }
@@ -130,7 +165,7 @@ impl StdioEventLoop {
     }
 
     // Returns `Ok(())` after successfully receiving a response.
-    async fn attempt_select(&mut self) -> Result<(), ReceiveError> {
+    async fn attempt_select(&mut self) -> Result<(), StdioError> {
         self.spawn().await?;
         let mut line = String::new();
         loop {
@@ -143,19 +178,24 @@ impl StdioEventLoop {
                 },
                 message = self.request_channel.recv() => {
                     // If None, channel is permanently closed
-                    let message = message.ok_or(ReceiveError::Terminated)?;
+                    let message = message.ok_or(StdioError::Terminated)?;
                     self.handle_message(message).await?;
                 },
             }
         }
     }
 
-    async fn handle_message(&mut self, message: Message) -> std::io::Result<()> {
+    async fn handle_message(&mut self, message: Message) -> Result<(), StdioError> {
         match message {
             Message::Opened { request, response_channel } => {
                 let Some(id) = request.id.as_ref().and_then(|id| id.as_u64()) else { return Ok(()) };
-                self.response_channels.insert(id, response_channel);
-                self.forward_request(&request).await?;
+                if self.is_process_alive() {
+                    self.response_channels.insert(id, response_channel);
+                    self.forward_request(&request).await?;
+                } else {
+                    let _ = response_channel.send(Err(StdioError::NotSent));
+                    return Err(StdioError::NotSent);
+                }
             },
             Message::Closed { id } => {
                 self.response_channels.remove(&id);
@@ -178,20 +218,19 @@ impl StdioEventLoop {
         if let Some(id) = response.id.as_u64()
             && let Some(channel) = self.response_channels.remove(&id)
         {
-            let _ = channel.send(response.body);
+            let _ = channel.send(Ok(response.body));
         }
         Ok(())
     }
 }
 
-/// Resubmits a request to the event loop until timeout is reached or the event
-/// loop dies.
 // TODO maybe: Exponential backoff + jitter
 #[derive(Debug)]
 struct StdioConnection {
     expire_at: Instant,
-    request: Request,
     send: Option<Sender<Message>>,
+    request: Request,
+    retry: bool,
 }
 
 impl Drop for StdioConnection {
@@ -211,11 +250,13 @@ impl StdioConnection {
         send: Sender<Message>,
         request: Request,
         timeout: Duration,
+        retry: bool,
     ) -> Self {
         Self {
             expire_at: Instant::now() + timeout,
             request,
             send: Some(send),
+            retry,
         }
     }
 
@@ -229,22 +270,34 @@ impl StdioConnection {
         match res {
             Ok(()) => Ok(response_recv),
             // Other end of pipe is closed, no more requests can be sent
-            Err(_) => Err(TransportError::Unrecoverable),
+            Err(_) => Err(TransportError::Terminated),
         }
     }
 
     async fn recv(mut self) -> Result<ResponseBody, TransportError> {
         while Instant::now() < self.expire_at {
             let mut recv = self.open()?;
-
             let timeout = self.expire_at - Instant::now();
-            let res = tokio::time::timeout(timeout, &mut recv).await;
+            let res: Result<Result<Result<ResponseBody, StdioError>, OneshotRecvError>, Elapsed>
+                = tokio::time::timeout(timeout, &mut recv).await;
+
             match res {
-                Ok(Ok(response)) => {
-                    self.send.take(); // Prevent close message from being sent
+                Ok(Ok(Ok(response))) => {
+                    self.send.take(); // Prevent redundant close message from being sent;
+                                      // event loop already closes channel after response
                     return Ok(response);
                 }
-                Ok(Err(_recv_error)) => continue, // Server restarted
+                Ok(Ok(Err(e @ StdioError::PipeError(_))))
+                | Ok(Ok(Err(e @ StdioError::ProtocolError(_)))) => {
+                    if self.retry {
+                        continue;
+                    } else {
+                        return Err(e.into());
+                    }
+                }
+                Ok(Ok(Err(StdioError::NotSent))) => continue, // Always retry
+                Ok(Ok(Err(e @ StdioError::Terminated))) => return Err(e.into()), // Always fail
+                Ok(Err(_recv_error)) => return Err(TransportError::ConnectionError), // Server restarted
                 Err(_timeout) => return Err(TransportError::Timeout),
             }
         }
@@ -281,19 +334,18 @@ impl StdioTransport {
 impl Transport for StdioTransport {
     fn request(
         &self,
-        method: Cow<'static, str>,
-        params: Value,
-        timeout: Duration,
+        request: TransportRequest,
     ) -> BoxFuture<'static, Result<ResponseBody, TransportError>> {
-        let request = Request {
-            method,
-            params,
+        let jrpc_request = Request {
+            method: request.method,
+            params: request.params,
             id: Some(self.next_id().into()),
         };
         Box::pin(StdioConnection::new(
             self.sender.clone(),
-            request,
-            timeout,
+            jrpc_request,
+            request.timeout,
+            request.retry,
         ).recv())
     }
 }
