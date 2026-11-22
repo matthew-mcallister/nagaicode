@@ -78,7 +78,7 @@ struct Process {
 
 impl Process {
     fn is_alive(&mut self) -> bool {
-        self.inner.try_wait().is_ok()
+        matches!(self.inner.try_wait(), Ok(None))
     }
 }
 
@@ -347,5 +347,82 @@ impl Transport for StdioTransport {
             request.timeout,
             request.retry,
         ).recv())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use crate::config::{Config, McpServerConfig, McpServerConfigType};
+    use crate::json_rpc::ResponseBody;
+    use crate::mcp::{McpContext, McpServer};
+    use crate::tools::{ToolCreateArgs, ToolRegistry};
+
+    fn toy_mcp_command() -> Vec<String> {
+        vec![
+            assert_cmd::cargo::cargo_bin("toy_mcp").to_string_lossy().into_owned(),
+            "stdio".to_owned(),
+        ]
+    }
+
+    fn toy_server() -> McpServer {
+        let config = Config::default();
+        let tool_registry = ToolRegistry::new(&ToolCreateArgs);
+        let context = McpContext {
+            cwd: Path::new(env!("CARGO_MANIFEST_DIR")),
+            config: &config,
+            tool_registry: &tool_registry,
+        };
+        McpServer::from_config(&context, McpServerConfig {
+            name: "toy_mcp".to_owned(),
+            type_: McpServerConfigType::Stdio,
+            enabled: true,
+            command: toy_mcp_command(),
+            include: None,
+            exclude: Vec::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn test_tools_list() {
+        let server = toy_server();
+        let result = server.list_tools().await.unwrap();
+        let mut names: Vec<_> = result.tools.iter().map(|tool| tool.name.as_str()).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["abort", "abort_flaky", "echo", "error", "panic", "stall", "timestamp"],
+        );
+    }
+
+    #[tokio::test]
+    async fn test_call_tool() {
+        let server = toy_server();
+        let timeout = Duration::from_secs(5);
+
+        let response = server
+            .call_tool("echo", json!({ "foo": "bar" }), timeout)
+            .await
+            .unwrap();
+        let ResponseBody::Result(result) = response else {
+            panic!("unexpected response: {response:?}");
+        };
+        assert_eq!(result["structuredContent"], json!({ "foo": "bar" }));
+
+        let response = server
+            .call_tool("error", json!({ "code": -32000, "message": "boom" }), timeout)
+            .await
+            .unwrap();
+        let ResponseBody::Error(error) = response else {
+            panic!("unexpected response: {response:?}");
+        };
+        assert_eq!(error.code, -32000);
+        assert_eq!(error.message, "boom");
+
+        assert!(server.call_tool("abort", json!({}), timeout).await.is_err());
     }
 }

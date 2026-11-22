@@ -13,7 +13,6 @@ use crate::interface::ToolOutputContent as InterfaceToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::json_rpc::{ErrorStd, ResponseBody};
 use crate::mcp::McpServer;
-use crate::mcp::transport::TransportRequest;
 use crate::query::{DataQuery, QueryError, QueryField};
 use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolRenderer};
 use crate::ui::render_item::{RenderItem, SystemRenderItem};
@@ -185,16 +184,11 @@ impl Tool for McpTool {
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
         Box::pin(async move {
-            let params = json!({
-                "name": self.def.name,
-                "arguments": info.input,
-            });
-            let response = self.server.request(TransportRequest {
-                method: "tools/call".into(),
-                params,
-                timeout: self.timeout,
-                retry: false,
-            }).await?;
+            let response = self.server.call_tool(
+                &self.def.name,
+                info.input.clone(),
+                self.timeout,
+            ).await?;
             match response {
                 ResponseBody::Result(result) => Ok(result),
                 ResponseBody::Error(e) => Err(ErrorStd(e).into()),
@@ -228,7 +222,7 @@ mod tests {
     use crate::config::{McpServerConfig, McpServerConfigType};
     use crate::json_rpc::{Error, Request, ResponseBody};
     use crate::mcp::mock::MockTransport;
-    use crate::mcp::transport::TransportError;
+    use crate::mcp::transport::{TransportError, TransportRequest};
     use crate::request::DefaultClient;
 
     fn call_info<'a>(

@@ -5,7 +5,7 @@ use std::time::Duration;
 use futures::future::join_all;
 use log::{error, debug};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::config::{Config, McpServerConfig};
 use crate::error::AnyResult;
@@ -94,6 +94,25 @@ impl McpServer {
         Ok(McpDiscoveryInfo {
             tools: filtered_tools,
         })
+    }
+
+    async fn call_tool(
+        &self,
+        name: impl Into<String>,
+        arguments: impl Into<Value>,
+        timeout: Duration,
+    ) -> AnyResult<ResponseBody> {
+        let params = json!({
+            "name": name.into(),
+            "arguments": arguments.into(),
+        });
+        let response = self.request(TransportRequest {
+            method: "tools/call".into(),
+            params,
+            timeout,
+            retry: false,
+        }).await?;
+        Ok(response)
     }
 }
 
