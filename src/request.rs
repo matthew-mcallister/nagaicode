@@ -1,4 +1,6 @@
 //! Async HTTP request wrapper library with mock support.
+// TODO: Everything should return real error types so specific error cases can
+// be converted and handled
 
 use hyper::header::{HeaderValue, USER_AGENT};
 use reqwest::header::HeaderMap;

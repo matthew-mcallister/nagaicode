@@ -12,6 +12,7 @@ path = "src/main.rs"
 crossterm = { version = "0.28", features = ["event-stream"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "sync", "time", "io-std", "io-util", "net"] }
 tokio-util = { version = "0.7", features = ["rt"] }
+# XXX: hyper is a test-only dependency
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
@@ -40,7 +41,7 @@ fnv = "1.0.7"
 log = "0.4"
 env_logger = "0.11"
 tokio-stream = "0.1.19"
-url = "2.5.8"
+url = { version = "2.5.8", features = ["serde"] }
 anyhow = "1.0.104"
 base64 = "0.22"
 similar = "3.2.0"

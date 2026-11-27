@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use url::Url;
 
 use crate::error::AnyResult;
 
@@ -102,7 +103,7 @@ pub(crate) struct McpConfig {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub(crate) enum McpServerConfigType {
     Stdio,
-    Http { url: String },
+    Http { url: Url },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -160,7 +161,7 @@ mod tests {
         let mcp = &config.mcp.server[1];
         let McpServerConfigType::Http { url } = &mcp.type_ else { panic!() };
         assert_eq!(mcp.name, "http");
-        assert_eq!(url, "http://localhost:1234");
+        assert_eq!(url.as_str(), "http://localhost:1234/");
         assert!(!mcp.enabled);
         assert!(mcp.include.is_none());
         assert!(mcp.exclude.is_empty());

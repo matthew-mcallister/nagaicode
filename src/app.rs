@@ -897,6 +897,6 @@ use super::*;
         assert_eq!(config.mcp.server.len(), 1);
         assert_eq!(config.mcp.server[0].name, "http");
         let McpServerConfigType::Http { url } = &config.mcp.server[0].type_ else { panic!() };
-        assert_eq!(url, "http://localhost:1234")
+        assert_eq!(url.as_str(), "http://localhost:1234/")
     }
 }

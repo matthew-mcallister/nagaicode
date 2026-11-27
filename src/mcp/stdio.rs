@@ -374,11 +374,13 @@ mod tests {
 
     fn toy_server() -> McpServer {
         let config = Config::default();
+        let client = DefaultClient::default();
         let tool_registry = ToolRegistry::new(&ToolCreateArgs);
         let context = McpContext {
             cwd: Path::new(env!("CARGO_MANIFEST_DIR")),
             config: &config,
             tool_registry: &tool_registry,
+            client: &client,
         };
         McpServer::from_config(&context, McpServerConfig {
             name: "toy_mcp".to_owned(),
@@ -408,6 +410,7 @@ mod tests {
             cwd,
             config: &config,
             tool_registry: &tool_registry,
+            client: &Default::default(),
         }).await;
         tool_registry
     }

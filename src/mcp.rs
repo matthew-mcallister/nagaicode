@@ -12,9 +12,11 @@ use crate::error::AnyResult;
 use crate::json_rpc::{ErrorStd, ResponseBody};
 use crate::mcp::tool::{McpTool, McpToolDef};
 use crate::mcp::transport::{Transport, TransportError, TransportRequest, make_transport};
+use crate::request::DefaultClient;
 use crate::task::{Task, TaskContext};
 use crate::tools::ToolRegistry;
 
+mod http;
 #[cfg(test)]
 mod mock;
 mod stdio;
@@ -26,6 +28,7 @@ pub(crate) struct McpContext<'a> {
     pub(crate) cwd: &'a Path,
     pub(crate) config: &'a Config,
     pub(crate) tool_registry: &'a ToolRegistry,
+    pub(crate) client: &'a DefaultClient,
 }
 
 #[derive(Debug, Deserialize)]
@@ -157,6 +160,7 @@ impl Task for RegisterMcpServers {
             cwd: context.cwd(),
             config: context.config(),
             tool_registry: context.tool_registry(),
+            client: context.client()
         };
         register_mcp_servers(context).await
     }

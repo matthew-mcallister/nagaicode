@@ -6,8 +6,11 @@ use serde_json::Value;
 
 use crate::config::{McpServerConfig, McpServerConfigType};
 use crate::json_rpc::ResponseBody;
+use crate::mcp::http::HttpTransport;
 use crate::mcp::{McpContext, stdio::StdioTransport};
 
+// TODO: Should make this TransportErrorKind and allow TransportError to hold
+// an error chain
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TransportError {
     /// Operation timed out.
@@ -32,6 +35,12 @@ impl std::fmt::Display for TransportError {
 }
 
 impl std::error::Error for TransportError {}
+
+impl From<serde_json::Error> for TransportError {
+    fn from(_: serde_json::Error) -> Self {
+        Self::ProtocolError
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct TransportRequest {
@@ -61,6 +70,11 @@ pub(crate) fn make_transport(
         McpServerConfigType::Stdio => {
             Box::new(StdioTransport::new(context, config.name.clone(), &config.command))
         },
-        McpServerConfigType::Http { .. } => todo!(),
+        McpServerConfigType::Http { url } => Box::new(HttpTransport::new(
+            context,
+            config.name.clone(),
+            url.clone(),
+            &config.command,
+        )),
     }
 }
