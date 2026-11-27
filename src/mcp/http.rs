@@ -244,3 +244,159 @@ impl Transport for HttpTransport {
         Box::pin(async move { client.request(request).await })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::path::Path;
+    use std::time::Duration;
+
+    use serde_json::json;
+    use url::Url;
+
+    use crate::config::{Config, McpConfig, McpServerConfig, McpServerConfigType};
+    use crate::cwd::Cwd;
+    use crate::item::ToolOutput;
+    use crate::json_rpc::ResponseBody;
+    use crate::mcp::{McpContext, McpServer, register_mcp_servers};
+    use crate::request::DefaultClient;
+    use crate::tools::{ToolCallInfo, ToolCreateArgs, ToolRegistry};
+
+    fn free_port() -> u16 {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    fn toy_mcp_command(port: u16) -> Vec<String> {
+        vec![
+            assert_cmd::cargo::cargo_bin("toy_mcp").to_string_lossy().into_owned(),
+            "http".to_owned(),
+            port.to_string(),
+        ]
+    }
+
+    fn toy_server_config() -> McpServerConfig {
+        let port = free_port();
+        McpServerConfig {
+            name: "toy_mcp".to_owned(),
+            type_: McpServerConfigType::Http {
+                url: Url::parse(&format!("http://127.0.0.1:{port}/mcp")).unwrap(),
+            },
+            enabled: true,
+            command: toy_mcp_command(port),
+            include: None,
+            exclude: Vec::new(),
+        }
+    }
+
+    async fn toy_server() -> McpServer {
+        let config = Config::default();
+        let client = DefaultClient::real();
+        let tool_registry = ToolRegistry::new(&ToolCreateArgs);
+        let context = McpContext {
+            cwd: Path::new(env!("CARGO_MANIFEST_DIR")),
+            config: &config,
+            tool_registry: &tool_registry,
+            client: &client,
+        };
+        let server = McpServer::from_config(&context, toy_server_config());
+        server.list_tools().await.unwrap();
+        server
+    }
+
+    async fn register_tools(cwd: &Path) -> ToolRegistry {
+        let config = Config {
+            mcp: McpConfig {
+                server: vec![toy_server_config()],
+            },
+        };
+        let tool_registry = ToolRegistry::new(&ToolCreateArgs);
+        let client = DefaultClient::real();
+        register_mcp_servers(McpContext {
+            cwd,
+            config: &config,
+            tool_registry: &tool_registry,
+            client: &client,
+        }).await;
+        tool_registry
+    }
+
+    #[tokio::test]
+    async fn test_tools_list() {
+        let server = toy_server().await;
+        let result = server.list_tools().await.unwrap();
+        let mut names: Vec<_> = result.tools.iter().map(|tool| tool.name.as_str()).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["abort", "abort_flaky", "echo", "error", "panic", "stall", "timestamp"],
+        );
+    }
+
+    #[tokio::test]
+    async fn test_call_tool() {
+        let server = toy_server().await;
+        let timeout = Duration::from_secs(5);
+
+        let response = server
+            .call_tool("echo", json!({ "foo": "bar" }), timeout)
+            .await
+            .unwrap();
+        let ResponseBody::Result(result) = response else {
+            panic!("unexpected response: {response:?}");
+        };
+        assert_eq!(result["structuredContent"], json!({ "foo": "bar" }));
+
+        let response = server
+            .call_tool("error", json!({ "code": -32000, "message": "boom" }), timeout)
+            .await
+            .unwrap();
+        let ResponseBody::Error(error) = response else {
+            panic!("unexpected response: {response:?}");
+        };
+        assert_eq!(error.code, -32000);
+        assert_eq!(error.message, "boom");
+
+        assert!(server.call_tool("abort", json!({}), timeout).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_mcp_tool() {
+        let cwd_owned = Cwd::new();
+        let cwd: &Path = &*cwd_owned;
+        let tool_registry = register_tools(cwd).await;
+
+        let client = DefaultClient::real();
+
+        let echo_input = json!({ "foo": "bar" });
+        let completion = tool_registry.call(ToolCallInfo {
+            session_id: 1,
+            cwd,
+            client: &client,
+            tool_name: "echo",
+            input: &echo_input,
+        }).await;
+        let value = match completion.output {
+            ToolOutput::Completed { value } => value,
+            output => panic!("unexpected output: {output:?}"),
+        };
+        assert_eq!(value["structuredContent"], json!({ "foo": "bar" }));
+
+        let error_input = json!({ "code": -32000, "message": "boom" });
+        let completion = tool_registry.call(ToolCallInfo {
+            session_id: 1,
+            cwd,
+            client: &client,
+            tool_name: "error",
+            input: &error_input,
+        }).await;
+        let error = match completion.output {
+            ToolOutput::Failed { error } => error,
+            output => panic!("unexpected output: {output:?}"),
+        };
+        assert_eq!(error, "code -32000: boom");
+    }
+}

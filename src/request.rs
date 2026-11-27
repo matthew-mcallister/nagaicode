@@ -175,9 +175,17 @@ pub mod test_client {
     #[derive(Clone, Debug, Default)]
     pub struct DefaultClient {
         inner: Arc<Mutex<DefaultClientInner>>,
+        real: Option<reqwest::Client>,
     }
 
     impl DefaultClient {
+        pub fn real() -> Self {
+            Self {
+                inner: Default::default(),
+                real: Some(reqwest::Client::new()),
+            }
+        }
+
         /// Enqueues a response.
         pub fn add_response(
             &mut self,
@@ -228,6 +236,13 @@ pub mod test_client {
         type Response = Response;
 
         async fn execute(&self, request: Request) -> AnyResult<Self::Response> {
+            if let Some(client) = &self.real {
+                let response = client.execute(request).await?;
+                let status = response.status();
+                let headers = response.headers().clone();
+                let body = response.text().await?;
+                return Ok(Response { body, status, headers });
+            }
             let url = request.url().to_string();
             let mut inner = self.inner.lock().unwrap();
             inner.requests.push(request);
@@ -243,6 +258,9 @@ pub mod test_client {
         }
 
         fn stream(&self, request: Request) -> impl Stream<Item = AnyResult<Event>> {
+            if self.real.is_some() {
+                panic!("real client does not support streaming");
+            }
             let url = request.url().to_string();
             let mut inner = self.inner.lock().unwrap();
             inner.requests.push(request);
