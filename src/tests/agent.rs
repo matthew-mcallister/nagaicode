@@ -3,14 +3,13 @@ use reqwest::{Method, Request};
 use reqwest_eventsource::Event as SseEvent;
 use serde_json::json;
 
-use anyhow::anyhow;
-
 use crate::app::App;
-use crate::error::AnyResult;
 use crate::interface::InterfaceId;
 use crate::model::Model;
 use crate::provider::Provider;
 use crate::query::DataQuery;
+use crate::request::RequestError;
+use crate::request::RequestErrorKind;
 use crate::request::test_client::ResponseData;
 use crate::testing::{QueueStream, normalize_json};
 
@@ -47,7 +46,7 @@ async fn test_app_prompt_agent() {
     app.switch_model(provider.clone(), model).unwrap();
 
     let url = "https://example.test/v1/responses";
-    let events: Vec<AnyResult<SseEvent>> = vec![
+    let events: Vec<Result<SseEvent, RequestError>> = vec![
         Ok(SseEvent::Open),
         Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
         Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","status":"in_progress","role":"assistant","content":[]}}"#)),
@@ -262,7 +261,8 @@ async fn test_agent_stream_error() {
             Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
             Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","status":"in_progress","role":"assistant","content":[]}}"#)),
             Ok(create_message_event(r#"{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"delta":"Hello"}"#)),
-            Err(anyhow!("network error")),
+            Err(RequestError::new(RequestErrorKind::Other)
+                .with_source(std::io::Error::other("network error"))),
         ])),
     );
 

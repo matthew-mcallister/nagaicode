@@ -14,6 +14,7 @@ use crate::interface::{
 use crate::request::DefaultClient;
 #[allow(unused_imports)]
 use crate::request::{Client as _, Response as _};
+use crate::request::RequestError;
 
 /// HTTP client wrapping a [`DefaultClient`] with auth and a base URL.
 #[derive(Clone, Debug)]
@@ -61,7 +62,7 @@ impl Client {
         &self,
         endpoint: &str,
         body: &T,
-    ) -> AnyResult<impl Stream<Item = AnyResult<Event>> + use<'_, T>> {
+    ) -> AnyResult<impl Stream<Item = Result<Event, RequestError>> + use<'_, T>> {
         let request = self
             .builder
             .post(format!("{}{}", self.base_url, endpoint))
@@ -456,15 +457,21 @@ impl OpenaiInterface {
                 let res = match event_res {
                     Ok(res) => res,
                     Err(e) => {
-                        let e: AnyError = match e.downcast::<reqwest_eventsource::Error>() {
-                            Ok(EventSourceError::InvalidStatusCode(_, response)) => {
-                                let status = response.status();
-                                let text = response.text().await.unwrap_or(String::new());
-                                error!("stream error: status {}: {}", status, text);
-                                anyhow::anyhow!("stream error: status {}", status)
-                            }
-                            Ok(e) => e.into(),
-                            Err(e) => e,
+                        let kind = e.kind();
+                        let e: AnyError = match e.into_source() {
+                            Some(source) => match source.downcast::<reqwest_eventsource::Error>() {
+                                Ok(source) => match *source {
+                                    EventSourceError::InvalidStatusCode(_, response) => {
+                                        let status = response.status();
+                                        let text = response.text().await.unwrap_or(String::new());
+                                        error!("stream error: status {}: {}", status, text);
+                                        anyhow::anyhow!("stream error: status {}", status)
+                                    }
+                                    source => source.into(),
+                                },
+                                Err(source) => anyhow::Error::from_boxed(source),
+                            },
+                            None => RequestError::new(kind).into(),
                         };
                         Err(e)?;
                         return;
@@ -602,6 +609,7 @@ mod tests {
     use crate::error::AnyResult;
     use crate::interface::ChatMessage;
     use crate::request::DefaultClient;
+    use crate::request::RequestError;
     use crate::request::test_client::{Response, ResponseData};
     use crate::testing::QueueStream;
     use reqwest::StatusCode;
@@ -623,7 +631,7 @@ mod tests {
         })
     }
 
-    fn default_events() -> Vec<AnyResult<Event>> {
+    fn default_events() -> Vec<Result<Event, RequestError>> {
         vec![
             Ok(Event::Open),
             Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-mock-1","status":"in_progress"}}"#)),
@@ -644,7 +652,7 @@ mod tests {
         }))
     }
 
-    fn sse(events: Vec<AnyResult<Event>>) -> ResponseData {
+    fn sse(events: Vec<Result<Event, RequestError>>) -> ResponseData {
         ResponseData::Sse(QueueStream::from(events))
     }
 

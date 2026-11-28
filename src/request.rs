@@ -9,14 +9,112 @@ use futures::{Stream, StreamExt};
 use reqwest::{Request, RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
 
-use crate::error::AnyResult;
-
 #[cfg(not(test))]
 pub type DefaultClient = reqwest::Client;
 #[cfg(test)]
 pub use self::test_client::DefaultClient;
 
 pub(crate) const USER_AGENT_STRING: &str = concat!("nagaicode/", crate::version!());
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequestErrorKind {
+    Timeout,
+    Status,
+    Other,
+}
+
+impl std::fmt::Display for RequestErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            RequestErrorKind::Timeout => write!(f, "request timed out"),
+            RequestErrorKind::Status => write!(f, "bad status"),
+            RequestErrorKind::Other => write!(f, "unkown error"),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct RequestError {
+    kind: RequestErrorKind,
+    source: Option<Box<dyn std::error::Error + 'static>>,
+}
+
+impl RequestError {
+    pub(crate) fn new(kind: RequestErrorKind) -> Self {
+        Self {
+            kind,
+            source: None,
+        }
+    }
+
+    pub(crate) fn with_source(
+        mut self,
+        source: impl Into<Box<dyn std::error::Error + 'static>>,
+    ) -> Self {
+        self.source = Some(source.into());
+        self
+    }
+
+    pub(crate) fn kind(&self) -> RequestErrorKind {
+        self.kind
+    }
+
+    pub(crate) fn into_source(
+        self,
+    ) -> Option<Box<dyn std::error::Error + Send + Sync + 'static>> {
+        self.source
+    }
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(source) = self.source.as_ref() {
+            write!(f, "{}", source)
+        } else {
+            write!(f, "{}", self.kind)
+        }
+    }
+}
+
+impl std::error::Error for RequestError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source.as_ref().map(|s| &**s)
+    }
+}
+
+impl From<RequestErrorKind> for RequestError {
+    fn from(value: RequestErrorKind) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<reqwest::Error> for RequestError {
+    fn from(e: reqwest::Error) -> Self {
+        let kind = if e.is_timeout() {
+            RequestErrorKind::Timeout
+        } else if e.is_status() {
+            RequestErrorKind::Status
+        } else {
+            RequestErrorKind::Other
+        };
+        Self::new(kind).with_source(e)
+    }
+}
+
+impl From<reqwest_eventsource::Error> for RequestError {
+    fn from(e: reqwest_eventsource::Error) -> Self {
+        match e {
+            reqwest_eventsource::Error::Transport(e) => e.into(),
+            e => Self::new(RequestErrorKind::Other).with_source(e),
+        }
+    }
+}
+
+impl From<serde_json::Error> for RequestError {
+    fn from(e: serde_json::Error) -> Self {
+        Self::new(RequestErrorKind::Other).with_source(e)
+    }
+}
 
 /// Wrapper around reqwest's response type.
 pub trait Response: Sized {
@@ -27,12 +125,12 @@ pub trait Response: Sized {
     fn headers(&self) -> &HeaderMap;
 
     #[allow(async_fn_in_trait)]
-    async fn text(self) -> AnyResult<String>;
+    async fn text(self) -> Result<String, RequestError>;
 
     #[allow(async_fn_in_trait)]
-    async fn json<T: DeserializeOwned>(self) -> AnyResult<T>;
+    async fn json<T: DeserializeOwned>(self) -> Result<T, RequestError>;
 
-    fn error_for_status(self) -> AnyResult<Self>;
+    fn error_for_status(self) -> Result<Self, RequestError>;
 }
 
 impl Response for reqwest::Response {
@@ -48,15 +146,15 @@ impl Response for reqwest::Response {
         self.headers()
     }
 
-    async fn text(self) -> AnyResult<String> {
+    async fn text(self) -> Result<String, RequestError> {
         Ok(self.text().await?)
     }
 
-    async fn json<T: DeserializeOwned>(self) -> AnyResult<T> {
+    async fn json<T: DeserializeOwned>(self) -> Result<T, RequestError> {
         Ok(self.json().await?)
     }
 
-    fn error_for_status(self) -> AnyResult<Self> {
+    fn error_for_status(self) -> Result<Self, RequestError> {
         Ok(self.error_for_status()?)
     }
 }
@@ -78,24 +176,24 @@ pub trait Client {
 
     /// Executes a standard HTTP request.
     #[allow(async_fn_in_trait)]
-    async fn execute(&self, request: Request) -> AnyResult<Self::Response>;
+    async fn execute(&self, request: Request) -> Result<Self::Response, RequestError>;
 
     /// Constructs a pollable event source for an SSE endpoint.
-    fn stream(&self, request: Request) -> impl Stream<Item = AnyResult<Event>>;
+    fn stream(&self, request: Request) -> impl Stream<Item = Result<Event, RequestError>>;
 }
 
 impl Client for reqwest::Client {
     type Response = reqwest::Response;
 
-    async fn execute(&self, mut request: Request) -> AnyResult<Self::Response> {
+    async fn execute(&self, mut request: Request) -> Result<Self::Response, RequestError> {
         request.headers_mut().insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_STRING));
         Ok(self.execute(request).await?)
     }
 
-    fn stream(&self, request: Request) -> impl Stream<Item = AnyResult<Event>> {
+    fn stream(&self, request: Request) -> impl Stream<Item = Result<Event, RequestError>> {
         EventSource::new(RequestBuilder::from_parts(self.clone(), request))
             .unwrap()
-            .map(|res| Ok(res?))
+            .map(|res| res.map_err(RequestError::from))
     }
 }
 
@@ -104,16 +202,14 @@ pub mod test_client {
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
-    use anyhow::anyhow;
     use fnv::FnvHashMap;
     use futures::Stream;
     use reqwest::{Request, StatusCode};
     use reqwest::header::HeaderMap;
     use reqwest_eventsource::Event;
 
-    use crate::error::AnyResult;
     use crate::testing::QueueStream;
-    use super::Client;
+    use super::{Client, RequestError, RequestErrorKind};
     use reqwest_eventsource::Error as SseError;
 
     #[derive(Clone, Debug)]
@@ -136,17 +232,18 @@ pub mod test_client {
             &self.headers
         }
 
-        async fn text(self) -> AnyResult<String> {
+        async fn text(self) -> Result<String, RequestError> {
             Ok(self.body.clone())
         }
 
-        async fn json<T: serde::de::DeserializeOwned>(self) -> AnyResult<T> {
+        async fn json<T: serde::de::DeserializeOwned>(self) -> Result<T, RequestError> {
             Ok(serde_json::from_str(&self.body)?)
         }
 
-        fn error_for_status(self) -> AnyResult<Self> {
+        fn error_for_status(self) -> Result<Self, RequestError> {
             if self.status.is_client_error() || self.status.is_server_error() {
-                Err(anyhow!("HTTP status error: {}", self.status))
+                let source = std::io::Error::other(format!("HTTP status error: {}", self.status));
+                Err(RequestError::new(RequestErrorKind::Status).with_source(source))
             } else {
                 Ok(self)
             }
@@ -155,8 +252,8 @@ pub mod test_client {
 
     #[derive(Debug)]
     pub enum ResponseData {
-        Http(AnyResult<Response>),
-        Sse(QueueStream<AnyResult<Event>>),
+        Http(Result<Response, RequestError>),
+        Sse(QueueStream<Result<Event, RequestError>>),
     }
 
     #[derive(Debug, Default)]
@@ -235,7 +332,7 @@ pub mod test_client {
     impl Client for DefaultClient {
         type Response = Response;
 
-        async fn execute(&self, request: Request) -> AnyResult<Self::Response> {
+        async fn execute(&self, request: Request) -> Result<Self::Response, RequestError> {
             if let Some(client) = &self.real {
                 let response = client.execute(request).await?;
                 let status = response.status();
@@ -257,7 +354,7 @@ pub mod test_client {
             }
         }
 
-        fn stream(&self, request: Request) -> impl Stream<Item = AnyResult<Event>> {
+        fn stream(&self, request: Request) -> impl Stream<Item = Result<Event, RequestError>> {
             if self.real.is_some() {
                 panic!("real client does not support streaming");
             }
@@ -282,9 +379,8 @@ pub mod test_client {
 
 #[cfg(test)]
 mod tests {
-    use super::{DefaultClient, Response as ResponseTrait};
+    use super::{DefaultClient, RequestError, Response as ResponseTrait};
     use super::test_client::{ResponseData, Response};
-    use crate::error::AnyResult;
     use crate::request::Client;
     use crate::testing::QueueStream;
     use futures::StreamExt;
@@ -352,13 +448,13 @@ mod tests {
             retry: None,
         };
         let stream_url = "https://example.com/stream";
-        let events: Vec<AnyResult<Event>> = vec![Ok(Event::Open), Ok(Event::Message(event.clone()))];
+        let events: Vec<Result<Event, RequestError>> = vec![Ok(Event::Open), Ok(Event::Message(event.clone()))];
         client.add_response(
             stream_url,
             ResponseData::Sse(QueueStream::from(events)),
         );
         let stream = client.stream(build_request(Method::POST, stream_url));
-        let collected: Vec<AnyResult<Event>> = stream.collect().await;
+        let collected: Vec<Result<Event, RequestError>> = stream.collect().await;
         assert_eq!(collected.len(), 3);
         assert!(matches!(collected[0], Ok(Event::Open)));
         assert_eq!(collected[1].as_ref().ok(), Some(&Event::Message(event)));
