@@ -100,6 +100,12 @@ impl From<serde_json::Error> for TransportError {
     }
 }
 
+impl From<std::io::Error> for TransportError {
+    fn from(value: std::io::Error) -> Self {
+        Self::new(TransportErrorKind::ConnectionError).with_source(value)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct TransportRequest {
     pub(crate) method: Cow<'static, str>,

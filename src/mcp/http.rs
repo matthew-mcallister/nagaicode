@@ -1,23 +1,21 @@
-use std::hash::{Hasher};
+use std::hash::Hasher;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
 
-use anyhow::anyhow;
-use fnv::{FnvHasher};
+use fnv::FnvHasher;
 use futures::future::BoxFuture;
 use hyper::Method;
 use log::error;
 use reqwest::Request;
 use serde_json::json;
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use uuid::Uuid;
 
-use crate::error::AnyResult;
 use crate::json_rpc::{Request as JsonRpcRequest, Response as JsonRpcResponse, ResponseBody};
 use crate::mcp::McpContext;
 use crate::mcp::transport::{
@@ -36,11 +34,12 @@ fn build_command(cwd: &Path, args: &[String]) -> Command {
     command
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct McpClient {
     name: String,
     client: DefaultClient,
     url: Url,
+    dead: AtomicBool,
 }
 
 impl McpClient {
@@ -49,6 +48,9 @@ impl McpClient {
         request: &mut JsonRpcRequest,
         timeout: Duration,
     ) -> Result<JsonRpcResponse, TransportError> {
+        if self.dead.load(Ordering::Acquire) {
+            return Err(TransportErrorKind::Terminated.into())
+        }
         request.id = Some(Uuid::new_v4().to_string().into());
         let body = serde_json::to_string(&request).unwrap();
         let mut request = Request::new(Method::POST, self.url.clone());
@@ -59,6 +61,10 @@ impl McpClient {
         Ok(response)
     }
     
+    /// Make a request to the MCP server.
+    /// 
+    /// If `retry` is true, then the request will be retried with
+    /// backoff until the timeout is reached, even if the request fails.
     async fn request(&self, request: TransportRequest) -> Result<ResponseBody, TransportError> {
         let mut hasher = FnvHasher::with_key(1); // FIXME
         let retry = request.retry;
@@ -105,10 +111,9 @@ impl McpClient {
 struct HttpServiceLoop {
     name: String,
     command: Command,
-    interval: Duration,
+    healthcheck_interval: Duration,
+    consecutive_failures: usize,
     client: Arc<McpClient>,
-    process: Option<Child>,
-    dead: Arc<AtomicBool>,
     cancel: CancellationToken,
 }
 
@@ -117,77 +122,58 @@ impl HttpServiceLoop {
         name: String,
         command: Command,
         client: Arc<McpClient>,
-        interval: Duration,
+        healthcheck_interval: Duration,
     ) -> Self {
         Self {
             name,
             command,
-            interval,
+            healthcheck_interval,
+            consecutive_failures: 0,
             client,
-            process: None,
-            dead: Arc::new(AtomicBool::new(false)),
             cancel: CancellationToken::new(),
         }
     }
 
-    async fn spawn(&mut self) -> std::io::Result<()> {
-        if self.process.is_none() {
-            self.process = Some(self.command.spawn()?);
-        }
-        Ok(())
-    }
-
-    fn reset(&mut self) {
-        self.process = None;
-    }
-
-    async fn healthcheck_inner(&mut self, timeout: Duration) -> AnyResult<()> {
-        if self.process.as_mut().unwrap().try_wait()?.is_some() {
-            return Err(anyhow!("process died"));
-        }
-        self.client.request(TransportRequest {
-            method: "server/discover".into(),
-            params: json!({}),
-            timeout,
-            retry: true,
-        }).await?;
-        Ok(())
-    }
-
-    async fn healthcheck(&mut self, deadline: Instant) -> AnyResult<()> {
-        self.spawn().await?;
+    async fn healthcheck(&mut self) -> Result<(), TransportError> {
         loop {
-            let now = Instant::now();
-            if now > deadline {
-                return Err(anyhow!("timed out"));
-            }
-            let res = self.healthcheck_inner(deadline - now).await;
-            if let Err(e) = res {
-                error!("mcp server '{}': {e}", self.name);
-                continue;
-            }
-            break;
+            let deadline = Instant::now() + self.healthcheck_interval;
+            self.client.request(TransportRequest {
+                method: "server/discover".into(),
+                params: json!({}),
+                timeout: self.healthcheck_interval,
+                retry: true,
+            }).await?;
+            self.consecutive_failures = 0;
+            tokio::time::sleep(deadline - Instant::now()).await;
         }
-        Ok(())
+    }
+
+    async fn try_select(&mut self) -> Result<(), TransportError> {
+        let mut child = self.command.spawn()?;
+        tokio::select! {
+            res = self.healthcheck() => res,
+            res = child.wait() => {
+                let mut e = TransportError::new(TransportErrorKind::Terminated);
+                if let Err(source) = res {
+                    e = e.with_source(source);
+                }
+                Err(e)
+            },
+        }
     }
 
     async fn run(mut self) {
         let cancel = std::mem::take(&mut self.cancel);
         cancel.run_until_cancelled(async move {
-            'success: loop {
-                'retry: for _ in 0..MAX_HEALTHCHECK_FAILS {
-                    let deadline = Instant::now() + self.interval;
-                    if let Err(e) = self.healthcheck(deadline).await {
-                        error!("mcp server '{}': {}", self.name, e);
-                        self.reset();
-                        continue 'retry;
-                    }
-                    tokio::time::sleep_until(deadline).await;
-                    continue 'success;
+            loop {
+                let Err(e) = self.try_select().await else { panic!() };
+                error!("mcp server '{}': {}", self.name, e);
+                self.consecutive_failures += 1;
+                if self.consecutive_failures >= MAX_HEALTHCHECK_FAILS {
+                    error!("mcp server '{}': aborting after {} consecutive failures", self.name, MAX_HEALTHCHECK_FAILS);
+                    self.client.dead.store(true, Ordering::Relaxed);
+                    break;
                 }
-                error!("mcp server '{}': aborting after {} consecutive failures", self.name, MAX_HEALTHCHECK_FAILS);
-                self.dead.store(true, Ordering::Relaxed);
-                return;
             }
         }).await;
     }
@@ -216,6 +202,7 @@ impl HttpTransport {
             name,
             client: context.client.clone(),
             url,
+            dead: Default::default(),
         });
         let service_loop_cancel = if !command.is_empty() {
             let command = build_command(context.cwd, command);

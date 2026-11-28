@@ -879,7 +879,7 @@ pub async fn run() -> AnyResult<()> {
 mod tests {
     use crate::config::McpServerConfigType;
 
-use super::*;
+    use super::*;
 
     #[test]
     fn test_write_config() {

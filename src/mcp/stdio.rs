@@ -71,6 +71,8 @@ enum Message {
     },
 }
 
+// TODO: Add a Drop impl which spawns a bg task to send sigkill/sigterm after
+// a timeout. Same for HTTP servers.
 #[derive(Debug)]
 struct Process {
     inner: Child,
