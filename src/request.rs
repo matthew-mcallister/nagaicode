@@ -36,7 +36,7 @@ impl std::fmt::Display for RequestErrorKind {
 #[derive(Debug)]
 pub struct RequestError {
     kind: RequestErrorKind,
-    source: Option<Box<dyn std::error::Error + 'static>>,
+    source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
 }
 
 impl RequestError {
@@ -49,7 +49,7 @@ impl RequestError {
 
     pub(crate) fn with_source(
         mut self,
-        source: impl Into<Box<dyn std::error::Error + 'static>>,
+        source: impl Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     ) -> Self {
         self.source = Some(source.into());
         self
@@ -78,7 +78,7 @@ impl std::fmt::Display for RequestError {
 
 impl std::error::Error for RequestError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.source.as_ref().map(|s| &**s)
+        self.source.as_ref().map(|s| &**s as &(dyn std::error::Error + 'static))
     }
 }
 

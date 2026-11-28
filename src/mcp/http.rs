@@ -20,7 +20,9 @@ use uuid::Uuid;
 use crate::error::AnyResult;
 use crate::json_rpc::{Request as JsonRpcRequest, Response as JsonRpcResponse, ResponseBody};
 use crate::mcp::McpContext;
-use crate::mcp::transport::{Transport, TransportError, TransportRequest};
+use crate::mcp::transport::{
+    Transport, TransportError as TransportError, TransportErrorKind, TransportRequest,
+};
 use crate::request::{Client, DefaultClient, Response};
 
 const MAX_HEALTHCHECK_FAILS: usize = 3;
@@ -52,13 +54,8 @@ impl McpClient {
         let mut request = Request::new(Method::POST, self.url.clone());
         *request.body_mut() = Some(body.into());
         *request.timeout_mut() = Some(timeout);
-        let response = Client::execute(&self.client, request).await
-            .and_then(|res| Response::error_for_status(res))
-            .inspect_err(|e| error!("mcp server '{}': {e}", self.name))
-            .map_err(|_| TransportError::ConnectionError)?;
-        let response: JsonRpcResponse = response.json().await
-            .inspect_err(|e| error!("mcp server '{}': {e}", self.name))
-            .map_err(|_| TransportError::ProtocolError)?;
+        let response = Response::error_for_status(Client::execute(&self.client, request).await?)?;
+        let response: JsonRpcResponse = Response::json(response).await?;
         Ok(response)
     }
     
@@ -74,13 +71,17 @@ impl McpClient {
         for i in 0.. {
             let now = Instant::now();
             if now > deadline {
-                return Err(TransportError::Timeout);
+                return Err(TransportErrorKind::Timeout.into());
             }
             let timeout = deadline - now;
             let res = self.do_request(&mut request, timeout).await;
             match res {
                 Ok(res) => return Ok(res.body),
                 Err(e) => {
+                    error!("mcp server '{}': {e}", self.name);
+                    if e.kind() == TransportErrorKind::Timeout {
+                        return Err(e);
+                    }
                     if retry {
                         // Sleep with random exponential backoff
                         let now = Instant::now();

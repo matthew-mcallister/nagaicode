@@ -11,7 +11,9 @@ use crate::config::{Config, McpServerConfig};
 use crate::error::AnyResult;
 use crate::json_rpc::{ErrorStd, ResponseBody};
 use crate::mcp::tool::{McpTool, McpToolDef};
-use crate::mcp::transport::{Transport, TransportError, TransportRequest, make_transport};
+use crate::mcp::transport::{
+    Transport, TransportError as TransportError, TransportRequest, make_transport,
+};
 use crate::request::DefaultClient;
 use crate::task::{Task, TaskContext};
 use crate::tools::ToolRegistry;

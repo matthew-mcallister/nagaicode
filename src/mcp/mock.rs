@@ -8,7 +8,9 @@ use tokio::sync::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::json_rpc::{Request, ResponseBody};
-use crate::mcp::transport::{Transport, TransportError, TransportRequest};
+use crate::mcp::transport::{
+    Transport, TransportError as TransportError, TransportErrorKind, TransportRequest,
+};
 
 #[derive(Debug)]
 pub(crate) struct MockTransport {
@@ -48,13 +50,13 @@ impl Transport for MockTransport {
         };
         Box::pin(async move {
             if requests.send(jrpc_request).is_err() {
-                return Err(TransportError::Terminated);
+                return Err(TransportErrorKind::Terminated.into());
             }
             let mut responses = responses.lock().await;
             match tokio::time::timeout(request.timeout, responses.recv()).await {
                 Ok(Some(response)) => response,
-                Ok(None) => Err(TransportError::Terminated),
-                Err(_) => Err(TransportError::Timeout),
+                Ok(None) => Err(TransportErrorKind::Terminated.into()),
+                Err(_) => Err(TransportErrorKind::Timeout.into()),
             }
         })
     }

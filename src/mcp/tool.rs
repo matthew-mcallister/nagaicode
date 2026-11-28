@@ -222,7 +222,9 @@ mod tests {
     use crate::config::{McpServerConfig, McpServerConfigType};
     use crate::json_rpc::{Error, Request, ResponseBody};
     use crate::mcp::mock::MockTransport;
-    use crate::mcp::transport::{TransportError, TransportRequest};
+    use crate::mcp::transport::{
+        TransportError as TransportError, TransportErrorKind, TransportRequest,
+    };
     use crate::request::DefaultClient;
 
     fn call_info<'a>(
@@ -369,8 +371,8 @@ mod tests {
         // No responses on channel -> timeout
         let (server, responses, mut requests) = mock_server();
         assert_eq!(
-            make_request(&server, "tools/list", json!({})).await.unwrap_err(),
-            TransportError::Timeout,
+            make_request(&server, "tools/list", json!({})).await.unwrap_err().kind(),
+            TransportErrorKind::Timeout,
         );
         let request = requests.recv().await.unwrap();
         assert_eq!(request.method.as_ref(), "tools/list");
@@ -378,8 +380,8 @@ mod tests {
         // Channel closed -> terminated
         std::mem::drop(responses);
         assert_eq!(
-            make_request(&server, "tools/list", json!({})).await.unwrap_err(),
-            TransportError::Terminated,
+            make_request(&server, "tools/list", json!({})).await.unwrap_err().kind(),
+            TransportErrorKind::Terminated,
         );
         let request = requests.recv().await.unwrap();
         assert_eq!(request.method.as_ref(), "tools/list");

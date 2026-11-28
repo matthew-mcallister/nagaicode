@@ -16,7 +16,9 @@ use tokio::time::error::Elapsed;
 
 use crate::json_rpc::{Request, Response, ResponseBody};
 use crate::mcp::McpContext;
-use crate::mcp::transport::{Transport, TransportError, TransportRequest};
+use crate::mcp::transport::{
+    Transport, TransportError as TransportError, TransportErrorKind, TransportRequest,
+};
 
 #[derive(Debug)]
 pub(crate) enum StdioError {
@@ -42,10 +44,10 @@ impl From<serde_json::Error> for StdioError {
 impl From<StdioError> for TransportError {
     fn from(value: StdioError) -> Self {
         match value {
-            StdioError::PipeError(_) => Self::ConnectionError,
-            StdioError::ProtocolError(_) => Self::ProtocolError,
-            StdioError::NotSent => Self::ConnectionError,
-            StdioError::Terminated => Self::Terminated,
+            StdioError::PipeError(e) => Self::new(TransportErrorKind::ConnectionError).with_source(e),
+            StdioError::ProtocolError(e) => Self::new(TransportErrorKind::ProtocolError).with_source(e),
+            StdioError::NotSent => Self::new(TransportErrorKind::ConnectionError),
+            StdioError::Terminated => Self::new(TransportErrorKind::Terminated),
         }
     }
 }
@@ -270,7 +272,7 @@ impl StdioConnection {
         match res {
             Ok(()) => Ok(response_recv),
             // Other end of pipe is closed, no more requests can be sent
-            Err(_) => Err(TransportError::Terminated),
+            Err(_) => Err(TransportErrorKind::Terminated.into()),
         }
     }
 
@@ -297,11 +299,11 @@ impl StdioConnection {
                 }
                 Ok(Ok(Err(StdioError::NotSent))) => continue, // Always retry
                 Ok(Ok(Err(e @ StdioError::Terminated))) => return Err(e.into()), // Always fail
-                Ok(Err(_recv_error)) => return Err(TransportError::ConnectionError), // Server restarted
-                Err(_timeout) => return Err(TransportError::Timeout),
+                Ok(Err(_recv_error)) => return Err(TransportErrorKind::ConnectionError.into()), // Server restarted
+                Err(_timeout) => return Err(TransportErrorKind::Timeout.into()),
             }
         }
-        Err(TransportError::Timeout)
+        Err(TransportErrorKind::Timeout.into())
     }
 }
 
