@@ -168,6 +168,7 @@ impl ShRenderItem {
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("invalid tool output"))?
             .to_owned();
+        // TODO: Render stderr if stdout empty. If both empty, return None.
         Ok(Self { cmd_line, stdout })
     }
 }

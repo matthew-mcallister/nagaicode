@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use fnv::FnvHashMap;
 use futures::future::BoxFuture;
-use log::{debug, error};
+use log::{debug, error, trace};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::oneshot::{Receiver as OneshotReceiver, Sender as OneshotSender, channel};
@@ -56,7 +56,7 @@ type ResponseMessage = Result<ResponseBody, StdioError>;
 
 /// Maximum number of times we will retry a pipe failure (dead process)
 /// before we treat the failure as unrecoverable.
-const MAX_PIPE_FAILS: usize = 5;
+const MAX_PIPE_FAILS: usize = 3;
 
 #[derive(Debug)]
 enum Message {
@@ -124,6 +124,7 @@ impl StdioEventLoop {
         (ev, sender)
     }
 
+    // TODO: Pipe stderr and log when resetting
     async fn spawn(&mut self) -> std::io::Result<()> {
         if self.process.is_none() {
             let mut child = self.command.spawn()?;
@@ -219,6 +220,7 @@ impl StdioEventLoop {
     }
 
     async fn forward_request(&mut self, request: &Request) -> std::io::Result<()> {
+        trace!("mcp server '{}': sending message: {}", self.name, serde_json::to_string(request).unwrap());
         let mut bytes = serde_json::to_vec(&request).unwrap();
         bytes.push('\n' as u8);
         let stdin = &mut self.process.as_mut().unwrap().stdin;
@@ -228,6 +230,8 @@ impl StdioEventLoop {
     }
 
     async fn handle_response(&mut self, line: &str) -> std::io::Result<()> {
+        if line.is_empty() { return Ok(()); }
+        trace!("mcp server '{}': received message: {}", self.name, line);
         let response: Response = serde_json::from_str(line)?;
         if let Some(id) = response.id.as_ref().and_then(|id| id.as_u64())
             && let Some(channel) = self.response_channels.remove(&id)
