@@ -1,4 +1,7 @@
-use assert_cmd::Command;
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
+
+use nagai::toy_mcp_command;
 use serde_json::{Value, json};
 
 fn echo_request(id: i64, arguments: Value) -> String {
@@ -11,6 +14,17 @@ fn echo_request(id: i64, arguments: Value) -> String {
     .to_string()
 }
 
+fn run_with_input(cmd: &[&str], input: impl AsRef<[u8]>) -> Output {
+    let mut child = Command::new(&cmd[0])
+        .args(&cmd[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(input.as_ref()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
 #[test]
 fn test_stdio_echo() {
     let input = format!(
@@ -19,12 +33,7 @@ fn test_stdio_echo() {
         echo_request(2, json!("hello")),
     );
 
-    let output = Command::cargo_bin("toy_mcp")
-        .unwrap()
-        .arg("stdio")
-        .write_stdin(input)
-        .output()
-        .unwrap();
+    let output = run_with_input(&[toy_mcp_command(), &["stdio"]].concat(), &input);
 
     assert!(
         output.status.success(),

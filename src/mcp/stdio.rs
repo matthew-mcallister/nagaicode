@@ -361,6 +361,7 @@ mod tests {
 
     use serde_json::json;
 
+    use crate::toy_mcp_command;
     use crate::config::{Config, McpConfig, McpServerConfig, McpServerConfigType};
     use crate::cwd::Cwd;
     use crate::item::ToolOutput;
@@ -369,11 +370,12 @@ mod tests {
     use crate::request::DefaultClient;
     use crate::tools::{ToolCallInfo, ToolCreateArgs, ToolRegistry};
 
-    fn toy_mcp_command() -> Vec<String> {
-        vec![
-            assert_cmd::cargo::cargo_bin("toy_mcp").to_string_lossy().into_owned(),
-            "stdio".to_owned(),
-        ]
+    fn server_command() -> Vec<String> {
+        toy_mcp_command().iter()
+            .copied()
+            .chain(std::iter::once("stdio"))
+            .map(String::from)
+            .collect()
     }
 
     fn toy_server() -> McpServer {
@@ -390,7 +392,7 @@ mod tests {
             name: "toy_mcp".to_owned(),
             type_: McpServerConfigType::Stdio,
             enabled: true,
-            command: toy_mcp_command(),
+            command: server_command(),
             include: None,
             exclude: Vec::new(),
         })
@@ -403,7 +405,7 @@ mod tests {
                     name: "toy_mcp".to_owned(),
                     type_: McpServerConfigType::Stdio,
                     enabled: true,
-                    command: toy_mcp_command(),
+                    command: server_command(),
                     include: None,
                     exclude: Vec::new(),
                 }],
@@ -434,7 +436,9 @@ mod tests {
     #[tokio::test]
     async fn test_call_tool() {
         let server = toy_server();
-        let timeout = Duration::from_secs(5);
+        // Because we are calling `cargo run` under the hood, this can randomly
+        // take a really long time due to compilation.
+        let timeout = Duration::from_secs(60);
 
         let response = server
             .call_tool("echo", json!({ "foo": "bar" }), timeout)

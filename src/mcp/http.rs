@@ -134,7 +134,7 @@ impl HttpServiceLoop {
         }
     }
 
-    async fn healthcheck(&mut self) -> Result<(), TransportError> {
+    async fn healthcheck(&mut self) -> Result<!, TransportError> {
         loop {
             let deadline = Instant::now() + self.healthcheck_interval;
             self.client.request(TransportRequest {
@@ -148,7 +148,7 @@ impl HttpServiceLoop {
         }
     }
 
-    async fn try_select(&mut self) -> Result<(), TransportError> {
+    async fn try_select(&mut self) -> Result<!, TransportError> {
         let mut child = self.command.spawn()?;
         tokio::select! {
             res = self.healthcheck() => res,
@@ -166,7 +166,7 @@ impl HttpServiceLoop {
         let cancel = std::mem::take(&mut self.cancel);
         cancel.run_until_cancelled(async move {
             loop {
-                let Err(e) = self.try_select().await else { panic!() };
+                let Err(e) = self.try_select().await;
                 error!("mcp server '{}': {}", self.name, e);
                 self.consecutive_failures += 1;
                 if self.consecutive_failures >= MAX_HEALTHCHECK_FAILS {
@@ -242,6 +242,7 @@ mod tests {
     use serde_json::json;
     use url::Url;
 
+    use crate::toy_mcp_command;
     use crate::config::{Config, McpConfig, McpServerConfig, McpServerConfigType};
     use crate::cwd::Cwd;
     use crate::item::ToolOutput;
@@ -258,12 +259,15 @@ mod tests {
             .port()
     }
 
-    fn toy_mcp_command(port: u16) -> Vec<String> {
-        vec![
-            assert_cmd::cargo::cargo_bin("toy_mcp").to_string_lossy().into_owned(),
-            "http".to_owned(),
-            port.to_string(),
-        ]
+    // XXX: This code can fail if the appropriate cargo version is not on PATH
+    // for whatever reason
+    fn server_command(port: u16) -> Vec<String> {
+        let port = port.to_string();
+        toy_mcp_command().iter()
+            .copied()
+            .map(String::from)
+            .chain(["http".to_string(), port].into_iter())
+            .collect()
     }
 
     fn toy_server_config() -> McpServerConfig {
@@ -274,7 +278,7 @@ mod tests {
                 url: Url::parse(&format!("http://127.0.0.1:{port}/mcp")).unwrap(),
             },
             enabled: true,
-            command: toy_mcp_command(port),
+            command: server_command(port),
             include: None,
             exclude: Vec::new(),
         }
@@ -327,7 +331,9 @@ mod tests {
     #[tokio::test]
     async fn test_call_tool() {
         let server = toy_server().await;
-        let timeout = Duration::from_secs(5);
+        // Because we are calling `cargo run` under the hood, this can randomly
+        // take a really long time due to compilation.
+        let timeout = Duration::from_secs(60);
 
         let response = server
             .call_tool("echo", json!({ "foo": "bar" }), timeout)
