@@ -1,6 +1,7 @@
 //! Testing common code
 
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::task::Poll;
@@ -21,6 +22,24 @@ use crate::ui::UiContext;
 
 pub fn tool_registry() -> Arc<ToolRegistry> {
     Arc::new(ToolRegistry::new(&crate::tools::ToolCreateArgs))
+}
+
+pub fn toy_mcp_bin() -> &'static str {
+    let bin = env!("TOY_MCP_BIN");
+    assert!(
+        Path::new(bin).exists(),
+        "test dependency not found: '{bin}'; run `{}` first.",
+        toy_mcp_build_command(),
+    );
+    bin
+}
+
+fn toy_mcp_build_command() -> String {
+    match env!("CARGO_PROFILE") {
+        "debug" => "cargo build --bin toy_mcp".to_owned(),
+        "release" => "cargo build --release --bin toy_mcp".to_owned(),
+        profile => format!("cargo build --profile {profile} --bin toy_mcp"),
+    }
 }
 
 pub fn normalize(text: &str) -> String {

@@ -242,13 +242,13 @@ mod tests {
     use serde_json::json;
     use url::Url;
 
-    use crate::toy_mcp_command;
     use crate::config::{Config, McpConfig, McpServerConfig, McpServerConfigType};
     use crate::cwd::Cwd;
     use crate::item::ToolOutput;
     use crate::json_rpc::ResponseBody;
     use crate::mcp::{McpContext, McpServer, register_mcp_servers};
     use crate::request::DefaultClient;
+    use crate::testing::toy_mcp_bin;
     use crate::tools::{ToolCallInfo, ToolCreateArgs, ToolRegistry};
 
     fn free_port() -> u16 {
@@ -259,15 +259,8 @@ mod tests {
             .port()
     }
 
-    // XXX: This code can fail if the appropriate cargo version is not on PATH
-    // for whatever reason
     fn server_command(port: u16) -> Vec<String> {
-        let port = port.to_string();
-        toy_mcp_command().iter()
-            .copied()
-            .map(String::from)
-            .chain(["http".to_string(), port].into_iter())
-            .collect()
+        vec![toy_mcp_bin().to_owned(), "http".to_owned(), port.to_string()]
     }
 
     fn toy_server_config() -> McpServerConfig {
@@ -331,9 +324,7 @@ mod tests {
     #[tokio::test]
     async fn test_call_tool() {
         let server = toy_server().await;
-        // Because we are calling `cargo run` under the hood, this can randomly
-        // take a really long time due to compilation.
-        let timeout = Duration::from_secs(60);
+        let timeout = Duration::from_secs(5);
 
         let response = server
             .call_tool("echo", json!({ "foo": "bar" }), timeout)

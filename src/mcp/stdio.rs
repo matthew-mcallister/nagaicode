@@ -361,21 +361,17 @@ mod tests {
 
     use serde_json::json;
 
-    use crate::toy_mcp_command;
     use crate::config::{Config, McpConfig, McpServerConfig, McpServerConfigType};
     use crate::cwd::Cwd;
     use crate::item::ToolOutput;
     use crate::json_rpc::ResponseBody;
     use crate::mcp::{McpContext, McpServer, register_mcp_servers};
     use crate::request::DefaultClient;
+    use crate::testing::toy_mcp_bin;
     use crate::tools::{ToolCallInfo, ToolCreateArgs, ToolRegistry};
 
     fn server_command() -> Vec<String> {
-        toy_mcp_command().iter()
-            .copied()
-            .chain(std::iter::once("stdio"))
-            .map(String::from)
-            .collect()
+        vec![toy_mcp_bin().to_owned(), "stdio".to_owned()]
     }
 
     fn toy_server() -> McpServer {
@@ -436,9 +432,7 @@ mod tests {
     #[tokio::test]
     async fn test_call_tool() {
         let server = toy_server();
-        // Because we are calling `cargo run` under the hood, this can randomly
-        // take a really long time due to compilation.
-        let timeout = Duration::from_secs(60);
+        let timeout = Duration::from_secs(5);
 
         let response = server
             .call_tool("echo", json!({ "foo": "bar" }), timeout)

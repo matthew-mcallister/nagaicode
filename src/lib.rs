@@ -47,10 +47,3 @@ macro_rules! version { () => { env!("CARGO_PKG_VERSION") } }
 pub(crate) use version;
 
 pub const VERSION: &str = version!();
-
-/// Returns a command line equivalent to `cargo run --bin toy_mcp`.
-pub const fn toy_mcp_command() -> &'static [&'static str] {
-    &[
-        env!("CARGO"), "run", "-m", env!("CARGO_MANIFEST_PATH"), "-q", "--bin", "toy_mcp",
-    ]
-}
