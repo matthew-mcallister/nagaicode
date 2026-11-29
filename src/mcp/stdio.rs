@@ -229,7 +229,7 @@ impl StdioEventLoop {
 
     async fn handle_response(&mut self, line: &str) -> std::io::Result<()> {
         let response: Response = serde_json::from_str(line)?;
-        if let Some(id) = response.id.as_u64()
+        if let Some(id) = response.id.as_ref().and_then(|id| id.as_u64())
             && let Some(channel) = self.response_channels.remove(&id)
         {
             let _ = channel.send(Ok(response.body));

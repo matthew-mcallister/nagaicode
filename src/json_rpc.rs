@@ -76,7 +76,9 @@ impl Serialize for Request {
         map.serialize_entry("jsonrpc", "2.0")?;
         map.serialize_entry("method", &self.method)?;
         map.serialize_entry("params", &RequestParams { params: &self.params })?;
-        map.serialize_entry("id", &self.id)?;
+        if let Some(id) = &self.id {
+            map.serialize_entry("id", id)?;
+        }
         map.end()
     }
 }
@@ -138,7 +140,8 @@ impl From<Error> for ResponseBody {
 pub struct Response {
     #[serde(flatten)]
     pub body: ResponseBody,
-    pub id: RequestId,
+    #[serde(default)]
+    pub id: Option<RequestId>,
 }
 
 impl Serialize for Response {
@@ -149,7 +152,9 @@ impl Serialize for Response {
             ResponseBody::Result(result) => map.serialize_entry("result", result)?,
             ResponseBody::Error(error) => map.serialize_entry("error", error)?,
         }
-        map.serialize_entry("id", &self.id)?;
+        if let Some(id) = &self.id {
+            map.serialize_entry("id", id)?;
+        }
         map.end()
     }
 }

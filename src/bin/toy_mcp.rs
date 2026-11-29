@@ -218,11 +218,11 @@ async fn respond(line: &str) -> Option<Response> {
                     message: format!("parse error: {error}"),
                     data: None,
                 }),
-                id: Value::Null,
+                id: None,
             });
         }
     };
-    let id = request.id.clone()?;
+    let id = request.id.clone();
     let body = match AssertUnwindSafe(handle(request)).catch_unwind().await {
         Ok(Ok(result)) => ResponseBody::Result(result),
         Ok(Err(error)) => ResponseBody::Error(error),
