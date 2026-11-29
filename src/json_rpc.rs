@@ -47,6 +47,8 @@ impl std::error::Error for ErrorStd {}
 
 pub type RequestId = Value;
 
+const PROTOCOL_VERSION: &str = "2026-07-28";
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 pub struct Request {
     pub method: Cow<'static, str>,
@@ -58,11 +60,54 @@ pub struct Request {
 
 impl Serialize for Request {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(3))?;
+        assert!(
+            !self.params.contains_key("_meta"),
+            "request params already contain '_meta'",
+        );
+        let mut map = serializer.serialize_map(Some(4))?;
         map.serialize_entry("jsonrpc", "2.0")?;
         map.serialize_entry("method", &self.method)?;
-        map.serialize_entry("params", &self.params)?;
+        map.serialize_entry("params", &RequestParams { params: &self.params })?;
         map.serialize_entry("id", &self.id)?;
+        map.end()
+    }
+}
+
+struct RequestParams<'a> {
+    params: &'a Map<String, Value>,
+}
+
+impl Serialize for RequestParams<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.params.len() + 1))?;
+        for (key, value) in self.params {
+            map.serialize_entry(key, value)?;
+        }
+        map.serialize_entry("_meta", &ClientMeta)?;
+        map.end()
+    }
+}
+
+struct ClientMeta;
+
+impl Serialize for ClientMeta {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let capabilities: &[Value] = &[];
+        let mut map = serializer.serialize_map(Some(3))?;
+        map.serialize_entry("io.modelcontextprotocol/protocolVersion", PROTOCOL_VERSION)?;
+        map.serialize_entry("io.modelcontextprotocol/clientInfo", &ClientInfo)?;
+        map.serialize_entry("io.modelcontextprotocol/clientCapabilities", capabilities)?;
+        map.end()
+    }
+}
+
+struct ClientInfo;
+
+impl Serialize for ClientInfo {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("name", "nagai")?;
+        map.serialize_entry("version", crate::version!())?;
         map.end()
     }
 }
@@ -98,5 +143,39 @@ impl Serialize for Response {
         }
         map.serialize_entry("id", &self.id)?;
         map.end()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn test_serialize() {
+        let request = Request {
+            method: "tools/list".into(),
+            params: json!({"one": 2, "red": "blue"}).as_object().unwrap().clone(),
+            id: Some(1.into()),
+        };
+        let expected = json!({
+            "jsonrpc": "2.0",
+            "method": "tools/list",
+            "params": {
+                "one": 2,
+                "red": "blue",
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": {
+                        "name":"nagai",
+                        "version":"0.1.0",
+                    },
+                    "io.modelcontextprotocol/clientCapabilities": [],
+                },
+            },
+            "id": 1,
+        });
+        assert_eq!(serde_json::to_value(&request).unwrap(), expected);
     }
 }
