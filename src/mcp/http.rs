@@ -47,31 +47,41 @@ impl McpClient {
         &self,
         request: &mut JsonRpcRequest,
         timeout: Duration,
-    ) -> Result<JsonRpcResponse, TransportError> {
+        notification: bool,
+    ) -> Result<Option<JsonRpcResponse>, TransportError> {
         if self.dead.load(Ordering::Acquire) {
             return Err(TransportErrorKind::Terminated.into())
         }
-        request.id = Some(Uuid::new_v4().to_string().into());
+        if !notification {
+            request.id = Some(Uuid::new_v4().to_string().into());
+        }
         let body = serde_json::to_string(&request).unwrap();
         let mut request = Request::new(Method::POST, self.url.clone());
         *request.body_mut() = Some(body.into());
         *request.timeout_mut() = Some(timeout);
         let response = Response::error_for_status(Client::execute(&self.client, request).await?)?;
-        let response: JsonRpcResponse = Response::json(response).await?;
-        Ok(response)
+        if !notification {
+            let response: JsonRpcResponse = Response::json(response).await?;
+            Ok(Some(response))
+        } else {
+            Ok(None)
+        }
     }
     
     /// Make a request to the MCP server.
     /// 
     /// If `retry` is true, then the request will be retried with
     /// backoff until the timeout is reached, even if the request fails.
-    async fn request(&self, request: TransportRequest) -> Result<ResponseBody, TransportError> {
+    async fn request(
+        &self,
+        request: TransportRequest,
+    ) -> Result<Option<ResponseBody>, TransportError> {
         let mut hasher = FnvHasher::with_key(1); // FIXME
-        let retry = request.retry;
-        let deadline = Instant::now() + request.timeout;
+        let TransportRequest { method, params, notification, timeout, retry } = request;
+        let deadline = Instant::now() + timeout;
         let mut request = JsonRpcRequest {
-            method: request.method,
-            params: request.params,
+            method,
+            params,
             id: None,
         };
         for i in 0.. {
@@ -80,9 +90,9 @@ impl McpClient {
                 return Err(TransportErrorKind::Timeout.into());
             }
             let timeout = deadline - now;
-            let res = self.do_request(&mut request, timeout).await;
+            let res = self.do_request(&mut request, timeout, notification).await;
             match res {
-                Ok(res) => return Ok(res.body),
+                Ok(res) => return Ok(res.map(|res| res.body)),
                 Err(e) => {
                     error!("mcp server '{}': {e}", self.name);
                     if e.kind() == TransportErrorKind::Timeout {
@@ -140,6 +150,7 @@ impl HttpServiceLoop {
             self.client.request(TransportRequest {
                 method: "server/discover".into(),
                 params: Map::new(),
+                notification: false,
                 timeout: self.healthcheck_interval,
                 retry: true,
             }).await?;
@@ -227,7 +238,7 @@ impl Transport for HttpTransport {
     fn request(
         &self,
         request: TransportRequest,
-    ) -> BoxFuture<'static, Result<ResponseBody, TransportError>> {
+    ) -> BoxFuture<'static, Result<Option<ResponseBody>, TransportError>> {
         let client = self.client.clone();
         Box::pin(async move { client.request(request).await })
     }
@@ -286,6 +297,8 @@ mod tests {
             config: &config,
             tool_registry: &tool_registry,
             client: &client,
+            timeout: Duration::from_secs(3),
+            tool_timeout: Duration::from_secs(3),
         };
         let server = McpServer::from_config(&context, toy_server_config());
         server.list_tools().await.unwrap();
@@ -305,6 +318,8 @@ mod tests {
             config: &config,
             tool_registry: &tool_registry,
             client: &client,
+            timeout: Duration::from_secs(3),
+            tool_timeout: Duration::from_secs(3),
         }).await;
         tool_registry
     }

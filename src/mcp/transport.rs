@@ -110,6 +110,7 @@ impl From<std::io::Error> for TransportError {
 pub(crate) struct TransportRequest {
     pub(crate) method: Cow<'static, str>,
     pub(crate) params: Map<String, Value>,
+    pub(crate) notification: bool,
     pub(crate) timeout: Duration,
     /// If true, all types of failures will be retried. Request should be
     /// idempotent. If false, the only failures that will trigger a retry are
@@ -120,10 +121,13 @@ pub(crate) struct TransportRequest {
 /// Abstraction around an MCP transport.
 pub(crate) trait Transport: std::fmt::Debug + Send + Sync {
     /// Submits a request to the MCP server.
+    /// 
+    /// If `notification` is false and the server does not supply a response
+    /// body, a protocol error is returned.
     fn request(
         &self,
         request: TransportRequest,
-    ) -> BoxFuture<'static, Result<ResponseBody, TransportError>>;
+    ) -> BoxFuture<'static, Result<Option<ResponseBody>, TransportError>>;
 }
 
 pub(crate) fn make_transport(

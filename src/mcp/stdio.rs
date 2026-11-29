@@ -60,6 +60,9 @@ const MAX_PIPE_FAILS: usize = 5;
 
 #[derive(Debug)]
 enum Message {
+    Notification {
+        request: Request,
+    },
     Opened {
         request: Request,
         response_channel: OneshotSender<ResponseMessage>,
@@ -191,6 +194,13 @@ impl StdioEventLoop {
 
     async fn handle_message(&mut self, message: Message) -> Result<(), StdioError> {
         match message {
+            Message::Notification { request } => {
+                if self.is_process_alive() {
+                    self.forward_request(&request).await?;
+                } else {
+                    return Err(StdioError::NotSent);
+                }
+            }
             Message::Opened { request, response_channel } => {
                 let Some(id) = request.id.as_ref().and_then(|id| id.as_u64()) else { return Ok(()) };
                 if self.is_process_alive() {
@@ -200,7 +210,7 @@ impl StdioEventLoop {
                     let _ = response_channel.send(Err(StdioError::NotSent));
                     return Err(StdioError::NotSent);
                 }
-            },
+            }
             Message::Closed { id } => {
                 self.response_channels.remove(&id);
             }
@@ -264,6 +274,17 @@ impl StdioConnection {
         }
     }
 
+    // Sends a message without any channel to receive a response.
+    fn send(&mut self) -> Result<(), TransportError> {
+        let message = Message::Notification { request: self.request.clone() };
+        let res = self.send.as_mut().unwrap().send(message);
+        match res {
+            Ok(()) => Ok(()),
+            Err(_) => Err(TransportErrorKind::Terminated.into()),
+        }
+    }
+
+    // Opens a response channel and sends a message.
     fn open(&mut self) -> Result<OneshotReceiver<ResponseMessage>, TransportError> {
         let (response_send, response_recv) = channel();
         let message = Message::Opened {
@@ -339,18 +360,27 @@ impl Transport for StdioTransport {
     fn request(
         &self,
         request: TransportRequest,
-    ) -> BoxFuture<'static, Result<ResponseBody, TransportError>> {
+    ) -> BoxFuture<'static, Result<Option<ResponseBody>, TransportError>> {
+        let notification = request.notification;
         let jrpc_request = Request {
             method: request.method,
             params: request.params,
             id: Some(self.next_id().into()),
         };
-        Box::pin(StdioConnection::new(
+        let mut cxn = StdioConnection::new(
             self.sender.clone(),
             jrpc_request,
             request.timeout,
             request.retry,
-        ).recv())
+        );
+        Box::pin(async move {
+            if notification {
+                cxn.send()?;
+                Ok(None)
+            } else {
+                Ok(Some(cxn.recv().await?))
+            }
+        })
     }
 }
 
@@ -383,6 +413,8 @@ mod tests {
             config: &config,
             tool_registry: &tool_registry,
             client: &client,
+            timeout: Duration::from_secs(3),
+            tool_timeout: Duration::from_secs(3),
         };
         McpServer::from_config(&context, McpServerConfig {
             name: "toy_mcp".to_owned(),
@@ -413,6 +445,8 @@ mod tests {
             config: &config,
             tool_registry: &tool_registry,
             client: &Default::default(),
+            timeout: Duration::from_secs(3),
+            tool_timeout: Duration::from_secs(3),
         }).await;
         tool_registry
     }

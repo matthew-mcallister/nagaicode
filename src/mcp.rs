@@ -5,11 +5,11 @@ use std::time::Duration;
 use futures::future::join_all;
 use log::{error, debug};
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::config::{Config, McpServerConfig};
 use crate::error::AnyResult;
-use crate::json_rpc::{ErrorStd, ResponseBody};
+use crate::json_rpc::{ClientInfo, ErrorStd, PROTOCOL_VERSION, ResponseBody, value_into_object};
 use crate::mcp::tool::{McpTool, McpToolDef};
 use crate::mcp::transport::{
     Transport, TransportError as TransportError, TransportRequest, make_transport,
@@ -31,6 +31,8 @@ pub(crate) struct McpContext<'a> {
     pub(crate) config: &'a Config,
     pub(crate) tool_registry: &'a ToolRegistry,
     pub(crate) client: &'a DefaultClient,
+    pub(crate) timeout: Duration,
+    pub(crate) tool_timeout: Duration,
 }
 
 #[derive(Debug, Deserialize)]
@@ -49,6 +51,7 @@ pub(crate) struct McpServer {
     config: McpServerConfig,
     transport: Box<dyn Transport>,
     timeout: Duration,
+    tool_timeout: Duration,
 }
 
 impl McpServer {
@@ -59,22 +62,47 @@ impl McpServer {
         Self {
             transport: make_transport(context, &config),
             config,
-            timeout: Duration::from_secs(30),
+            timeout: context.timeout,
+            tool_timeout: context.tool_timeout,
         }
     }
 
-    async fn request(&self, request: TransportRequest) -> Result<ResponseBody, TransportError> {
+    async fn request(&self, request: TransportRequest) -> Result<Option<ResponseBody>, TransportError> {
         self.transport.request(request).await
+    }
+
+    async fn initialize(&self) -> AnyResult<()> {
+        let body = self.request(TransportRequest {
+            method: "initialize".into(),
+            params: value_into_object(json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": Map::new(),
+                "clientInfo": serde_json::to_value(&ClientInfo).unwrap(),
+            })).unwrap(),
+            notification: false,
+            timeout: self.timeout,
+            retry: true,
+        }).await?;
+        if let Some(ResponseBody::Error(e)) = body { Err(ErrorStd(e))?; }
+        self.request(TransportRequest {
+            method: "notifications/initialized".into(),
+            params: Map::new(),
+            notification: true,
+            timeout: self.timeout,
+            retry: true,
+        }).await?;
+        Ok(())
     }
 
     async fn list_tools(&self) -> AnyResult<ToolsListResult> {
         let body = self.request(TransportRequest {
             method: "tools/list".into(),
             params: Map::new(),
+            notification: false,
             timeout: self.timeout,
             retry: true,
         }).await?;
-        let result = match body {
+        let result = match body.unwrap() {
             ResponseBody::Result(result) => result,
             ResponseBody::Error(e) => Err(ErrorStd(e))?,
         };
@@ -82,6 +110,7 @@ impl McpServer {
     }
 
     async fn discover(&self) -> AnyResult<McpDiscoveryInfo> {
+        self.initialize().await?;
         let ToolsListResult { tools } = self.list_tools().await?;
         let mut filtered_tools = Vec::new();
         for tool in tools {
@@ -113,10 +142,11 @@ impl McpServer {
         let response = self.request(TransportRequest {
             method: "tools/call".into(),
             params,
+            notification: false,
             timeout,
             retry: false,
         }).await?;
-        Ok(response)
+        Ok(response.unwrap())
     }
 }
 
@@ -143,6 +173,9 @@ pub(crate) async fn register_mcp_servers(context: McpContext<'_>) {
     }
 }
 
+const TIMEOUT: Duration = Duration::from_secs(30);
+const TOOL_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Background task that registers tools from configured MCP servers.
 #[derive(Debug)]
 pub(crate) struct RegisterMcpServers {}
@@ -161,7 +194,9 @@ impl Task for RegisterMcpServers {
             cwd: context.cwd(),
             config: context.config(),
             tool_registry: context.tool_registry(),
-            client: context.client()
+            client: context.client(),
+            timeout: TIMEOUT,
+            tool_timeout: TOOL_TIMEOUT,
         };
         register_mcp_servers(context).await
     }

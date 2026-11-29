@@ -40,7 +40,7 @@ impl Transport for MockTransport {
     fn request(
         &self,
         request: TransportRequest,
-    ) -> BoxFuture<'static, Result<ResponseBody, TransportError>> {
+    ) -> BoxFuture<'static, Result<Option<ResponseBody>, TransportError>> {
         let requests = self.requests.clone();
         let responses = Arc::clone(&self.responses);
         let jrpc_request = Request { 
@@ -52,11 +52,15 @@ impl Transport for MockTransport {
             if requests.send(jrpc_request).is_err() {
                 return Err(TransportErrorKind::Terminated.into());
             }
-            let mut responses = responses.lock().await;
-            match tokio::time::timeout(request.timeout, responses.recv()).await {
-                Ok(Some(response)) => response,
-                Ok(None) => Err(TransportErrorKind::Terminated.into()),
-                Err(_) => Err(TransportErrorKind::Timeout.into()),
+            if !request.notification {
+                let mut responses = responses.lock().await;
+                match tokio::time::timeout(request.timeout, responses.recv()).await {
+                    Ok(Some(response)) => Ok(Some(response?)),
+                    Ok(None) => Err(TransportErrorKind::Terminated.into()),
+                    Err(_) => Err(TransportErrorKind::Timeout.into()),
+                }
+            } else {
+                Ok(None)
             }
         })
     }

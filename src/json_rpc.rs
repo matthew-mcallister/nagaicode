@@ -4,6 +4,14 @@ use serde::{Deserialize, Serialize};
 use serde::ser::SerializeMap;
 use serde_json::{Map, Value};
 
+pub(crate) fn value_into_object(value: Value) -> Option<Map<String, Value>> {
+    if let Value::Object(map) = value {
+        Some(map)
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Error {
     pub code: i64,
@@ -47,7 +55,7 @@ impl std::error::Error for ErrorStd {}
 
 pub type RequestId = Value;
 
-const PROTOCOL_VERSION: &str = "2026-07-28";
+pub(crate) const PROTOCOL_VERSION: &str = "2026-07-28";
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 pub struct Request {
@@ -88,7 +96,7 @@ impl Serialize for RequestParams<'_> {
     }
 }
 
-struct ClientMeta;
+pub(crate) struct ClientMeta;
 
 impl Serialize for ClientMeta {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -101,7 +109,7 @@ impl Serialize for ClientMeta {
     }
 }
 
-struct ClientInfo;
+pub(crate) struct ClientInfo;
 
 impl Serialize for ClientInfo {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -156,7 +164,7 @@ mod tests {
     fn test_serialize() {
         let request = Request {
             method: "tools/list".into(),
-            params: json!({"one": 2, "red": "blue"}).as_object().unwrap().clone(),
+            params: value_into_object(json!({"one": 2, "red": "blue"})).unwrap(),
             id: Some(1.into()),
         };
         let expected = json!({

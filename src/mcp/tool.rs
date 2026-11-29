@@ -17,8 +17,6 @@ use crate::query::{DataQuery, QueryError, QueryField};
 use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolRenderer};
 use crate::ui::render_item::{RenderItem, SystemRenderItem};
 
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
-
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct McpToolDef {
@@ -154,9 +152,9 @@ pub(crate) struct McpTool {
 impl McpTool {
     pub(crate) fn new(server: Arc<McpServer>, def: McpToolDef) -> Self {
         Self {
+            timeout: server.tool_timeout,
             server,
             def,
-            timeout: DEFAULT_TIMEOUT,
         }
     }
 }
@@ -260,6 +258,7 @@ mod tests {
             config,
             transport: Box::new(MockTransport::new(response_receiver, request_sender)),
             timeout: Duration::from_millis(100),
+            tool_timeout: Duration::from_millis(100),
         };
         (server, response_sender, request_receiver)
     }
@@ -287,12 +286,13 @@ mod tests {
         method: &'static str,
         params: Map<String, Value>,
     ) -> Result<ResponseBody, TransportError> {
-        server.request(TransportRequest {
+        Ok(server.request(TransportRequest {
             method: method.into(),
             params,
+            notification: false,
             timeout: Duration::from_millis(100),
             retry: false,
-        }).await
+        }).await?.unwrap())
     }
 
     #[tokio::test]

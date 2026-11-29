@@ -44,6 +44,7 @@ impl ToolCall {
 
 async fn handle(request: Request) -> Result<Value, Error> {
     match request.method.as_ref() {
+        "initialize" => initialize(),
         "server/discover" => discover(),
         "tools/list" => list_tools(),
         "tools/call" => call_tool(request.params).await,
@@ -53,6 +54,22 @@ async fn handle(request: Request) -> Result<Value, Error> {
             data: None,
         }),
     }
+}
+
+fn initialize() -> Result<Value, Error> {
+    Ok(json!({
+        "protocolVersion": "2026-07-28",
+        "capabilities": {
+            "logging": {},
+            "prompts": {},
+            "resources": {},
+            "tools": {},
+        },
+        "serverInfo": {
+            "name": "toy_mcp",
+            "version": "1.0.0",
+        },
+    }))
 }
 
 fn discover() -> Result<Value, Error> {
