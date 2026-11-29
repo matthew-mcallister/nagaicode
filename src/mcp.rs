@@ -177,8 +177,9 @@ pub(crate) async fn register_mcp_servers(context: McpContext<'_>) {
     }
 }
 
+// TODO: Make tool timeout configurable, probably both globally and per-server
 const TIMEOUT: Duration = Duration::from_secs(30);
-const TOOL_TIMEOUT: Duration = Duration::from_secs(300);
+const TOOL_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Background task that registers tools from configured MCP servers.
 #[derive(Debug)]
