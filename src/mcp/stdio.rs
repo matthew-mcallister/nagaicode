@@ -14,7 +14,7 @@ use tokio::sync::mpsc::{UnboundedReceiver as Receiver, UnboundedSender as Sender
 use tokio::time::Instant;
 use tokio::time::error::Elapsed;
 
-use crate::json_rpc::{Request, Response, ResponseBody};
+use crate::mcp::json_rpc::{Request, Response, ResponseBody};
 use crate::mcp::McpContext;
 use crate::mcp::transport::{
     Transport, TransportError as TransportError, TransportErrorKind, TransportRequest,
@@ -394,7 +394,7 @@ mod tests {
     use crate::config::{Config, McpConfig, McpServerConfig, McpServerConfigType};
     use crate::cwd::Cwd;
     use crate::item::ToolOutput;
-    use crate::json_rpc::ResponseBody;
+    use crate::mcp::json_rpc::ResponseBody;
     use crate::mcp::{McpContext, McpServer, register_mcp_servers};
     use crate::request::DefaultClient;
     use crate::testing::toy_mcp_bin;

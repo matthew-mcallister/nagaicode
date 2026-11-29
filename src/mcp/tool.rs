@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::error::AnyResult;
 use crate::interface::ToolOutputContent as InterfaceToolOutputContent;
 use crate::item::ToolRenderInfo;
-use crate::json_rpc::{ErrorStd, ResponseBody};
+use crate::mcp::json_rpc::{ErrorStd, ResponseBody};
 use crate::mcp::McpServer;
 use crate::query::{DataQuery, QueryError, QueryField};
 use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolRenderer};
@@ -219,7 +219,7 @@ mod tests {
 
     use super::*;
     use crate::config::{McpServerConfig, McpServerConfigType};
-    use crate::json_rpc::{Error, Request, ResponseBody};
+    use crate::mcp::json_rpc::{Error, Request, ResponseBody};
     use crate::mcp::mock::MockTransport;
     use crate::mcp::transport::{
         TransportError as TransportError, TransportErrorKind, TransportRequest,

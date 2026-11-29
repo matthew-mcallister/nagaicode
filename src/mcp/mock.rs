@@ -7,7 +7,7 @@ use futures::future::BoxFuture;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::json_rpc::{Request, ResponseBody};
+use crate::mcp::json_rpc::{Request, ResponseBody};
 use crate::mcp::transport::{
     Transport, TransportError as TransportError, TransportErrorKind, TransportRequest,
 };

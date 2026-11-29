@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::{Config, McpServerConfig};
 use crate::error::AnyResult;
-use crate::json_rpc::{ClientInfo, ErrorStd, PROTOCOL_VERSION, ResponseBody, value_into_object};
+use crate::mcp::json_rpc::{ClientInfo, ErrorStd, PROTOCOL_VERSION, ResponseBody, value_into_object};
 use crate::mcp::tool::{McpTool, McpToolDef};
 use crate::mcp::transport::{
     Transport, TransportError as TransportError, TransportRequest, make_transport,
@@ -19,6 +19,7 @@ use crate::task::{Task, TaskContext};
 use crate::tools::ToolRegistry;
 
 mod http;
+pub mod json_rpc;
 #[cfg(test)]
 mod mock;
 mod stdio;

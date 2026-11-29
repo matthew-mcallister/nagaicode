@@ -5,7 +5,7 @@ use futures::future::BoxFuture;
 use serde_json::{Map, Value};
 
 use crate::config::{McpServerConfig, McpServerConfigType};
-use crate::json_rpc::ResponseBody;
+use crate::mcp::json_rpc::ResponseBody;
 use crate::mcp::http::HttpTransport;
 use crate::mcp::{McpContext, stdio::StdioTransport};
 use crate::request::{RequestError, RequestErrorKind};
