@@ -1,7 +1,6 @@
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
-use nagai::toy_mcp_command;
 use serde_json::{Value, json};
 
 fn echo_request(id: i64, arguments: Value) -> String {
@@ -33,7 +32,7 @@ fn test_stdio_echo() {
         echo_request(2, json!("hello")),
     );
 
-    let output = run_with_input(&[toy_mcp_command(), &["stdio"]].concat(), &input);
+    let output = run_with_input(&[env!("CARGO_BIN_EXE_toy_mcp"), "stdio"], &input);
 
     assert!(
         output.status.success(),
