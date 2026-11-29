@@ -45,11 +45,9 @@ impl DataQuery for ReadTool {
         match field {
             "" => Ok(QueryField::Value(json!({
                 "name": self.name(),
-                "is_visible": self.is_visible(),
                 "renderer": self.query("/renderer")?,
             }))),
             "name" => Ok(QueryField::Value(json!(self.name()))),
-            "is_visible" => Ok(QueryField::Value(json!(self.is_visible()))),
             "renderer" => Ok(QueryField::Value(json!(self.renderer()))),
             _ => Err(QueryError::InvalidField(field.to_string())),
         }
@@ -314,7 +312,6 @@ mod tests {
         let tool = ReadTool::new(&app.tool_create_args());
 
         assert_eq!(tool.name(), "read");
-        assert!(tool.is_visible());
         assert_eq!(
             tool.input_schema(),
             &json!({
@@ -562,12 +559,10 @@ mod tests {
             tool.query("/").unwrap(),
             json!({
                 "name": "read",
-                "is_visible": true,
                 "renderer": "read",
             })
         );
         assert_eq!(tool.query("/name").unwrap(), json!("read"));
-        assert_eq!(tool.query("/is_visible").unwrap(), json!(true));
         assert_eq!(tool.query("/renderer").unwrap(), json!("read"));
         assert!(matches!(tool.query("/missing"), Err(QueryError::InvalidField(_))));
     }

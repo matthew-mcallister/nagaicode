@@ -95,11 +95,6 @@ pub trait Tool: std::fmt::Debug + DataQuery + Send + Sync {
     /// Name of the renderer used for this tool's outputs.
     fn renderer(&self) -> &str;
 
-    /// Whether the tool is advertised to the model.
-    fn is_visible(&self) -> bool {
-        true
-    }
-
     /// JSON schema used by the model to generate tool calls. Must obey
     /// "strict" rules: all inputs required, no additional fields allowed.
     fn input_schema(&self) -> &Value;
@@ -198,7 +193,7 @@ impl ToolRegistry {
 
     /// Lists tools available to the model.
     pub fn list_tools(&self) -> Vec<Arc<dyn Tool>> {
-        self.tools.read().unwrap().values().filter(|t| t.is_visible()).cloned().collect()
+        self.tools.read().unwrap().values().cloned().collect()
     }
 
     /// Describes every tool available to the model for the inference API.

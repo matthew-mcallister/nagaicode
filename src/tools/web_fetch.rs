@@ -56,11 +56,9 @@ impl DataQuery for WebFetchTool {
         match field {
             "" => Ok(QueryField::Value(json!({
                 "name": self.name(),
-                "is_visible": self.is_visible(),
                 "renderer": self.query("/renderer")?,
             }))),
             "name" => Ok(QueryField::Value(json!(self.name()))),
-            "is_visible" => Ok(QueryField::Value(json!(self.is_visible()))),
             "renderer" => Ok(QueryField::Value(json!(self.renderer()))),
             _ => Err(QueryError::InvalidField(field.to_string())),
         }
