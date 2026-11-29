@@ -72,6 +72,9 @@ impl McpServer {
     }
 
     async fn initialize(&self) -> AnyResult<()> {
+        // TODO maybe: Add a config option to specify the MCP server protocol
+        // version. Skip initialization for servers which support the latest
+        // protocol.
         let body = self.request(TransportRequest {
             method: "initialize".into(),
             params: value_into_object(json!({
