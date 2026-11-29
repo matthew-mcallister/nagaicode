@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::config::{McpServerConfig, McpServerConfigType};
 use crate::json_rpc::ResponseBody;
@@ -109,7 +109,7 @@ impl From<std::io::Error> for TransportError {
 #[derive(Clone, Debug)]
 pub(crate) struct TransportRequest {
     pub(crate) method: Cow<'static, str>,
-    pub(crate) params: Value,
+    pub(crate) params: Map<String, Value>,
     pub(crate) timeout: Duration,
     /// If true, all types of failures will be retried. Request should be
     /// idempotent. If false, the only failures that will trigger a retry are

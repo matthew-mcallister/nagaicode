@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 use serde::ser::SerializeMap;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Error {
@@ -51,7 +51,7 @@ pub type RequestId = Value;
 pub struct Request {
     pub method: Cow<'static, str>,
     #[serde(default)]
-    pub params: Value,
+    pub params: Map<String, Value>,
     #[serde(default)]
     pub id: Option<RequestId>,
 }

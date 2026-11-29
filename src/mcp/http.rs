@@ -9,7 +9,7 @@ use futures::future::BoxFuture;
 use hyper::Method;
 use log::error;
 use reqwest::Request;
-use serde_json::json;
+use serde_json::Map;
 use tokio::process::Command;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -139,7 +139,7 @@ impl HttpServiceLoop {
             let deadline = Instant::now() + self.healthcheck_interval;
             self.client.request(TransportRequest {
                 method: "server/discover".into(),
-                params: json!({}),
+                params: Map::new(),
                 timeout: self.healthcheck_interval,
                 retry: true,
             }).await?;

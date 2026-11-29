@@ -20,7 +20,7 @@ use log::{info, trace};
 use nagai::config::Dirs;
 use nagai::json_rpc::{Error, Request, Response, ResponseBody};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
@@ -36,8 +36,8 @@ struct ToolCall {
 }
 
 impl ToolCall {
-    fn parse(params: &Value) -> Result<Self, Error> {
-        Self::deserialize(params)
+    fn parse(params: Map<String, Value>) -> Result<Self, Error> {
+        Self::deserialize(Value::Object(params))
             .map_err(|error| Error::invalid_params(error.to_string()))
     }
 }
@@ -46,7 +46,7 @@ async fn handle(request: Request) -> Result<Value, Error> {
     match request.method.as_ref() {
         "server/discover" => discover(),
         "tools/list" => list_tools(),
-        "tools/call" => call_tool(&request.params).await,
+        "tools/call" => call_tool(request.params).await,
         method => Err(Error {
             code: -32601,
             message: format!("method not found: {method}"),
@@ -137,7 +137,7 @@ fn list_tools() -> Result<Value, Error> {
     }))
 }
 
-async fn call_tool(params: &Value) -> Result<Value, Error> {
+async fn call_tool(params: Map<String, Value>) -> Result<Value, Error> {
     let call = ToolCall::parse(params)?;
     match call.name.as_str() {
         "timestamp" => Ok(timestamp()),
@@ -335,7 +335,7 @@ mod tests {
     fn request(method: &'static str, params: Value) -> Request {
         Request {
             method: method.into(),
-            params,
+            params: params.as_object().cloned().unwrap(),
             id: Some(json!(1)),
         }
     }

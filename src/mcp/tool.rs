@@ -216,6 +216,7 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
+    use serde_json::Map;
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
     use super::*;
@@ -277,14 +278,18 @@ mod tests {
         }
     }
 
+    fn params(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap()
+    }
+
     async fn make_request(
         server: &McpServer,
         method: &'static str,
-        params: impl Into<Value>,
+        params: Map<String, Value>,
     ) -> Result<ResponseBody, TransportError> {
         server.request(TransportRequest {
             method: method.into(),
-            params: params.into(),
+            params,
             timeout: Duration::from_millis(100),
             retry: false,
         }).await
@@ -310,7 +315,7 @@ mod tests {
         assert_eq!(request.method.as_ref(), "tools/call");
         assert_eq!(
             request.params,
-            json!({ "name": "echo", "arguments": { "text": "hello" } })
+            params(json!({ "name": "echo", "arguments": { "text": "hello" } }))
         );
         assert!(request.id.is_some());
     }
@@ -335,7 +340,7 @@ mod tests {
         assert_eq!(error.to_string(), "code -32602: bad params");
         let request = requests.recv().await.unwrap();
         assert_eq!(request.method.as_ref(), "tools/call");
-        assert_eq!(request.params, json!({ "name": "echo", "arguments": {} }));
+        assert_eq!(request.params, params(json!({ "name": "echo", "arguments": {} })));
     }
 
     #[tokio::test]
@@ -344,12 +349,12 @@ mod tests {
 
         responses.send(Ok(ResponseBody::Result(json!({ "tools": [] })))).unwrap();
         assert_eq!(
-            make_request(&server, "tools/list", json!({})).await.unwrap(),
+            make_request(&server, "tools/list", Map::new()).await.unwrap(),
             ResponseBody::Result(json!({ "tools": [] }))
         );
         let request = requests.recv().await.unwrap();
         assert_eq!(request.method.as_ref(), "tools/list");
-        assert_eq!(request.params, json!({}));
+        assert_eq!(request.params, Map::new());
 
         let response = ResponseBody::Error(Error {
             code: -32602,
@@ -358,12 +363,12 @@ mod tests {
         });
         responses.send(Ok(response.clone())).unwrap();
         assert_eq!(
-            make_request(&server, "tools/call", json!({ "name": "echo" })).await.unwrap(),
+            make_request(&server, "tools/call", params(json!({ "name": "echo" }))).await.unwrap(),
             response,
         );
         let request = requests.recv().await.unwrap();
         assert_eq!(request.method.as_ref(), "tools/call");
-        assert_eq!(request.params, json!({ "name": "echo" }));
+        assert_eq!(request.params, params(json!({ "name": "echo" })));
     }
 
     #[tokio::test]
@@ -371,7 +376,7 @@ mod tests {
         // No responses on channel -> timeout
         let (server, responses, mut requests) = mock_server();
         assert_eq!(
-            make_request(&server, "tools/list", json!({})).await.unwrap_err().kind(),
+            make_request(&server, "tools/list", Map::new()).await.unwrap_err().kind(),
             TransportErrorKind::Timeout,
         );
         let request = requests.recv().await.unwrap();
@@ -380,7 +385,7 @@ mod tests {
         // Channel closed -> terminated
         std::mem::drop(responses);
         assert_eq!(
-            make_request(&server, "tools/list", json!({})).await.unwrap_err().kind(),
+            make_request(&server, "tools/list", Map::new()).await.unwrap_err().kind(),
             TransportErrorKind::Terminated,
         );
         let request = requests.recv().await.unwrap();

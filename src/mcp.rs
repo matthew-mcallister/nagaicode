@@ -5,7 +5,7 @@ use std::time::Duration;
 use futures::future::join_all;
 use log::{error, debug};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 
 use crate::config::{Config, McpServerConfig};
 use crate::error::AnyResult;
@@ -70,7 +70,7 @@ impl McpServer {
     async fn list_tools(&self) -> AnyResult<ToolsListResult> {
         let body = self.request(TransportRequest {
             method: "tools/list".into(),
-            params: json!({}),
+            params: Map::new(),
             timeout: self.timeout,
             retry: true,
         }).await?;
@@ -107,10 +107,9 @@ impl McpServer {
         arguments: impl Into<Value>,
         timeout: Duration,
     ) -> AnyResult<ResponseBody> {
-        let params = json!({
-            "name": name.into(),
-            "arguments": arguments.into(),
-        });
+        let mut params = Map::new();
+        params.insert("name".to_owned(), Value::String(name.into()));
+        params.insert("arguments".to_owned(), arguments.into());
         let response = self.request(TransportRequest {
             method: "tools/call".into(),
             params,
