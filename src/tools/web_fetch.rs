@@ -18,7 +18,7 @@ use crate::query::{DataQuery, QueryError, QueryField};
 use crate::request::{Client, Response as ResponseTrait};
 use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
 use crate::tools::read::paginate;
-use crate::ui::render_item::{RenderItem, SystemRenderItem};
+use crate::ui::render_item::{ErrorRenderItem, SystemRenderItem, RenderItem};
 
 const TIMEOUT_SECS: u64 = 120;
 const MAX_CONTENT_LENGTH: u64 = 1_000_000;
@@ -200,11 +200,20 @@ impl ToolRenderer for WebFetchRenderer {
             .get("url")
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("invalid tool input"))?;
+        let status = info
+            .output
+            .get("status")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| anyhow!("invalid tool output"))?;
+        if status >= 400 {
+            return Ok(Box::new(ErrorRenderItem::new(format!(
+                "Failed to fetch {url} (HTTP {status})"
+            ))));
+        }
         let message = match get_content_length(info.output) {
             Some(length) => format!("Fetched {url} ({})", format_content_length(length)),
             None => format!("Fetched {url}"),
         };
-        // FIXME: Render as error message if status is >= 400
         Ok(Box::new(SystemRenderItem::new(message)))
     }
 
