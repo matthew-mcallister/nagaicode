@@ -121,7 +121,7 @@ impl Environment {
     }
 
     #[cfg(test)]
-    fn write_config(&mut self, content: &str) -> AnyResult<()> {
+    pub(crate) fn write_config(&mut self, content: &str) -> AnyResult<()> {
         std::fs::write(
             self.dirs.data().join(crate::config::CONFIG_FILE_NAME),
             content,

@@ -1,9 +1,11 @@
+// TODO: need a testing framework that drastically simplifies setup and
+// assertions for agent tasks
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use reqwest::{Method, Request};
 use reqwest_eventsource::Event as SseEvent;
 use serde_json::json;
 
-use crate::app::App;
+use crate::app::{App, Environment};
 use crate::interface::InterfaceId;
 use crate::model::Model;
 use crate::provider::Provider;
@@ -11,7 +13,7 @@ use crate::query::DataQuery;
 use crate::request::RequestError;
 use crate::request::RequestErrorKind;
 use crate::request::test_client::ResponseData;
-use crate::testing::{QueueStream, normalize_json};
+use crate::testing::{QueueStream, normalize, normalize_json};
 
 fn create_message_event(data: &str) -> SseEvent {
     SseEvent::Message(eventsource_stream::Event {
@@ -618,4 +620,114 @@ async fn test_agent_tool_call_loop() {
     );
     assert_eq!(items[3].upstream_id.as_deref(), Some("msg_2"));
     assert_eq!(items[3].content, ItemContent::ResponseText("The answer is 3.".to_owned()));
+}
+
+#[tokio::test]
+async fn test_agent_parallel_tool_calls() {
+    use crate::item::{Item, ItemContent, ToolOutput};
+
+    let url = "https://example.test/v1/responses";
+
+    for parallel in [false, true] {
+        let mut env = Environment::new().unwrap();
+        env.write_config(&format!("[agent]\nparallel_tool_calls = {parallel}\n")).unwrap();
+        let mut app = App::with_environment(env).unwrap();
+
+        let provider = Provider::create(
+            app.conn(),
+            "test",
+            InterfaceId::Openai,
+            "sk-test",
+            Some("https://example.test/v1"),
+        )
+        .unwrap();
+        let model = Model::create(app.conn(), provider.id, "gpt-4").unwrap();
+        app.switch_model(provider, model).unwrap();
+
+        // First response: the model requests two tool calls at once.
+        app.client_mut().add_response(
+            url,
+            ResponseData::Sse(QueueStream::from(vec![
+                Ok(SseEvent::Open),
+                Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
+                Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","type":"function_call","status":"in_progress","name":"sh","call_id":"call_1","arguments":""}}"#)),
+                Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"fc_1","type":"function_call","status":"completed","name":"sh","call_id":"call_1","arguments":"{\"command\": \"echo a\"}"}}"#)),
+                Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":1,"item":{"id":"fc_2","type":"function_call","status":"in_progress","name":"sh","call_id":"call_2","arguments":""}}"#)),
+                Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":1,"item":{"id":"fc_2","type":"function_call","status":"completed","name":"sh","call_id":"call_2","arguments":"{\"command\": \"echo b\"}"}}"#)),
+                Ok(create_message_event(r#"{"type":"response.completed","response":{"id":"resp-1","status":"completed"}}"#)),
+                Ok(create_message_event("[DONE]")),
+            ])),
+        );
+
+        // Second response: the model consumes both outputs and answers.
+        app.client_mut().add_response(
+            url,
+            ResponseData::Sse(QueueStream::from(vec![
+                Ok(SseEvent::Open),
+                Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-2","status":"in_progress"}}"#)),
+                Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_2","type":"message","status":"in_progress","role":"assistant","content":[]}}"#)),
+                Ok(create_message_event(r#"{"type":"response.output_text.delta","item_id":"msg_2","output_index":0,"delta":"Done."}"#)),
+                Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_2","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Done."}]}}"#)),
+                Ok(create_message_event(r#"{"type":"response.completed","response":{"id":"resp-2","status":"completed"}}"#)),
+                Ok(create_message_event("[DONE]")),
+            ])),
+        );
+
+        for c in "call two tools".chars() {
+            app.handle_input(Event::Key(KeyEvent::from(KeyCode::Char(c)))).await;
+        }
+        app.handle_input(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))).await;
+        app.await_task().await;
+        app.process_pending_events().await;
+
+        // Both tool calls completed before the next inference request.
+        let requests = app.client_mut().get_requests();
+        assert_eq!(requests.len(), 2, "parallel = {parallel}");
+        let body = request_body_value(&requests[1]);
+        let input = body["input"].as_array().unwrap();
+        for call_id in ["call_1", "call_2"] {
+            assert!(
+                input.iter().any(|item|
+                    item["type"] == json!("function_call_output")
+                        && item["call_id"] == json!(call_id)
+                ),
+                "missing output for '{call_id}' (parallel = {parallel})",
+            );
+        }
+
+        let session_id = app.query("/session/id").unwrap().as_i64().unwrap() as i32;
+        let items = Item::list_by_session(app.conn(), session_id).unwrap();
+
+        let mut outputs = Vec::new();
+        for item in &items {
+            let Some(call) = item.content.as_tool_call() else { continue };
+            let completion = call.completion.clone().unwrap();
+            let ToolOutput::Completed { value } = completion.output else {
+                panic!("tool call '{}' failed (parallel = {parallel})", call.call_id);
+            };
+            let stdout = normalize(value["stdout"].as_str().unwrap());
+            outputs.push((call.call_id.clone(), stdout));
+        }
+        outputs.sort();
+        assert_eq!(
+            outputs,
+            vec![
+                ("call_1".to_owned(), "a\n".to_owned()),
+                ("call_2".to_owned(), "b\n".to_owned()),
+            ],
+            "parallel = {parallel}",
+        );
+
+        let tool_outputs = items
+            .iter()
+            .filter(|item| item.content.as_tool_output().is_some())
+            .count();
+        assert_eq!(tool_outputs, 2, "parallel = {parallel}");
+        assert!(
+            items.iter().any(|item| matches!(&item.content,
+                ItemContent::ResponseText(text) if text == "Done."
+            )),
+            "parallel = {parallel}",
+        );
+    }
 }

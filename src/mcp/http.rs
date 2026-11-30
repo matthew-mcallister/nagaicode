@@ -253,7 +253,7 @@ mod tests {
     use serde_json::json;
     use url::Url;
 
-    use crate::config::{Config, McpConfig, McpServerConfig, McpServerConfigType};
+    use crate::config::{AgentConfig, Config, McpConfig, McpServerConfig, McpServerConfigType};
     use crate::cwd::Cwd;
     use crate::item::ToolOutput;
     use crate::mcp::json_rpc::ResponseBody;
@@ -307,6 +307,7 @@ mod tests {
 
     async fn register_tools(cwd: &Path) -> ToolRegistry {
         let config = Config {
+            agent: AgentConfig::default(),
             mcp: McpConfig {
                 server: vec![toy_server_config()],
             },

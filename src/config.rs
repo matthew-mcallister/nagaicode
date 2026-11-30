@@ -67,8 +67,14 @@ fn get_dirs() -> AnyResult<Dirs> {
     })
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub(crate) struct Config {
+    #[serde(default)]
+    pub(crate) agent: AgentConfig,
     #[serde(default)]
     pub(crate) mcp: McpConfig,
 }
@@ -90,6 +96,20 @@ impl Config {
         }
 
         Ok(config)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub(crate) struct AgentConfig {
+    #[serde(default = "default_true")]
+    pub(crate) parallel_tool_calls: bool,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            parallel_tool_calls: default_true(),
+        }
     }
 }
 
@@ -131,6 +151,9 @@ mod tests {
         std::fs::write(
             dirs.data().join(CONFIG_FILE_NAME),
             r#"
+                [agent]
+                parallel_tool_calls = false
+
                 [[mcp.server]]
                 name = "stdio"
                 type = "stdio"
@@ -148,6 +171,7 @@ mod tests {
 
         let config = Config::load(&dirs).unwrap();
 
+        assert!(!config.agent.parallel_tool_calls);
         assert_eq!(config.mcp.server.len(), 2);
 
         let mcp = &config.mcp.server[0];
@@ -171,6 +195,7 @@ mod tests {
     fn test_load_missing_file() {
         let dirs = Dirs::new().unwrap();
         let config = Config::load(&dirs).unwrap();
+        assert!(config.agent.parallel_tool_calls);
         assert!(config.mcp.server.is_empty());
     }
 }

@@ -1,3 +1,5 @@
+use futures::future::join_all;
+
 use crate::app::AppEvent;
 use crate::error::AnyResult;
 use crate::item::Item;
@@ -63,9 +65,22 @@ impl Agent {
                 return Ok(());
             }
 
-            // TODO: Make calls optionally run in parallel again
-            for tool_call in tool_calls {
-                context.subtask(ExecuteToolCall::new(tool_call)).await?;
+            if context.config().agent.parallel_tool_calls {
+                let results = join_all(
+                    tool_calls
+                        .into_iter()
+                        .map(|tool_call| {
+                            context.subtask(ExecuteToolCall::new(tool_call))
+                        }),
+                )
+                .await;
+                for result in results {
+                    result?;
+                }
+            } else {
+                for tool_call in tool_calls {
+                    context.subtask(ExecuteToolCall::new(tool_call)).await?;
+                }
             }
         }
     }
