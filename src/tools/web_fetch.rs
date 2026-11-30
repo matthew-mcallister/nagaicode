@@ -6,6 +6,7 @@ use anyhow::anyhow;
 use fnv::FnvHashMap;
 use futures::future::BoxFuture;
 use futures::{Stream, StreamExt};
+use mime::Mime;
 use reqwest::header::{ACCEPT_ENCODING, HeaderMap, HeaderValue};
 use reqwest::{Method, Request, Url};
 use serde_json::{Value, json};
@@ -124,9 +125,10 @@ impl Tool for WebFetchTool {
             let headers = header_map_to_json(ResponseTrait::headers(&response));
             let content_type = header_value(&headers, "content-type")
                 .ok_or_else(|| anyhow!("{url}: missing content-type"))?;
-            if !is_text_content_type(content_type) {
+            let mime = content_type.parse::<Mime>().ok();
+            let Some(kind) = mime.as_ref().and_then(classify) else {
                 return Err(anyhow!("{url}: unsupported content type '{content_type}'"));
-            }
+            };
             if let Some(length) = content_length(&headers) {
                 if length > MAX_CONTENT_LENGTH {
                     return Err(anyhow!(
@@ -144,7 +146,7 @@ impl Tool for WebFetchTool {
                 .map_err(|e| anyhow!("{url}: {e}"))?;
             let response_time = start.elapsed().as_secs_f64();
             let (body, _, _) = encoding.decode(&buffer);
-            let body = if is_html_content_type(content_type) {
+            let body = if matches!(kind, DocKind::Html) {
                 html_to_markdown_rs::convert(&body, None)
                     .map_err(|e| anyhow!("{url}: {e}"))?
                     .content
@@ -266,34 +268,41 @@ fn content_length(headers: &Value) -> Option<u64> {
     header_value(headers, "content-length")?.trim().parse().ok()
 }
 
-fn is_text_content_type(content_type: &str) -> bool {
-    let mime = mime_type(content_type);
-    if mime.starts_with("text/") {
-        return true;
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DocKind {
+    Html,
+    Text,
+}
+
+fn classify(mime: &Mime) -> Option<DocKind> {
+    if mime.type_() == mime::TEXT {
+        return Some(match mime.subtype() {
+            mime::HTML => DocKind::Html,
+            _ => DocKind::Text,
+        });
     }
-    let Some((ty, subtype)) = mime.split_once('/') else {
-        return false;
-    };
-    subtype.ends_with("+json")
-        || subtype.ends_with("+xml")
-        || matches!(
-            (ty, subtype),
-            ("application", "json")
-                | ("application", "xml")
-                | ("application", "javascript")
-                | ("application", "x-javascript")
-                | ("application", "toml")
-                | ("application", "yaml")
-                | ("application", "x-yaml")
-        )
+    if is_xhtml(mime) {
+        return Some(DocKind::Html);
+    }
+    let is_text = matches!(mime.suffix(), Some(mime::JSON) | Some(mime::XML))
+        || (mime.type_() == mime::APPLICATION && is_text_application(mime.subtype()));
+    is_text.then_some(DocKind::Text)
 }
 
-fn is_html_content_type(content_type: &str) -> bool {
-    matches!(mime_type(content_type), "text/html" | "application/xhtml+xml")
+fn is_xhtml(mime: &Mime) -> bool {
+    mime.type_() == mime::APPLICATION
+        && mime.subtype() == "xhtml"
+        && mime.suffix() == Some(mime::XML)
 }
 
-fn mime_type(content_type: &str) -> &str {
-    content_type.split(';').next().unwrap_or("").trim()
+fn is_text_application(subtype: mime::Name<'_>) -> bool {
+    subtype == mime::JSON
+        || subtype == mime::XML
+        || subtype == mime::JAVASCRIPT
+        || subtype == "x-javascript"
+        || subtype == "toml"
+        || subtype == "yaml"
+        || subtype == "x-yaml"
 }
 
 fn format_content_length(length: u64) -> String {
