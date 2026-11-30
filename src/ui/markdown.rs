@@ -505,7 +505,35 @@ fn column_width(content_width: usize, widths: &mut [usize]) {
         // Table is too oversized, make all columns as small as possible
         (OVERSIZED_COL_MIN_WIDTH, 0)
     } else {
-        // Greedily shrink the widest columns until we fit
+        // Greedily shrink the widest columns until we fit.
+        //
+        // Visualization:
+        //
+        // width
+        // |  ---        
+        // |  ||| --- ---
+        // |  ||| ||| |||
+        // |  ||| ||| ||| ---
+        // |  ||| ||| ||| ||| ---
+        // |  ||| ||| ||| ||| |||
+        // |  ||| ||| ||| ||| ||| ---
+        // |  ||| ||| ||| ||| ||| |||
+        // +--------------------------- column
+        //
+        // width
+        // |  ---         \
+        // |      --- --- | truncated part
+        // |              /
+        // |  --- --- --- --- - - - - - level
+        // |  ||| ||| ||| ||| ---
+        // |  ||| ||| ||| ||| |||
+        // |  ||| ||| ||| ||| ||| ---
+        // |  ||| ||| ||| ||| ||| |||
+        // +--------------------------- column
+        //    \_____________/
+        //          run
+        //
+        // Based on a leetcode problem
         let mut sorted = widths.to_vec();
         sorted.sort_by(|a, b| b.cmp(a));
         let mut level = sorted[0];
@@ -528,7 +556,7 @@ fn column_width(content_width: usize, widths: &mut [usize]) {
             }
             let carry = (rem > 0) as usize;
             level -= rows + carry;
-            extra = run - rem;
+            extra = (run - rem) * carry;
             break;
         }
         (level, extra)
@@ -1320,6 +1348,29 @@ mod tests {
         assert_eq!(width(100, [50, 25, 25, 25, 25]), [20, 20, 20, 20, 20]);
         assert_eq!(width(100, [25, 25, 25, 25, 3]), [25, 24, 24, 24, 3]);
         assert_eq!(width(100, [10; 11]), [10; 11]);
+        assert_eq!(width(50, [40, 40]), [25, 25]);
+        assert_eq!(width(30, [40, 3]), [27, 3]);
+    }
+
+    #[test]
+    fn table_shrink_fits_width() {
+        let style = THEME_DARK.base_style();
+        assert_eq!(
+            render("\
+                | id | alpha beta gamma delta |\n\
+                | --- | --- |\n\
+                | 1 | alpha beta gamma delta |\
+            ", 30),
+            format!("\
+                {style}+----+-----------------------+\n\
+                {style}| id | alpha beta gamma      |\n\
+                {style}|    | delta                 |\n\
+                {style}+====+=======================+\n\
+                {style}| 1  | alpha beta gamma      |\n\
+                {style}|    | delta                 |\n\
+                {style}+----+-----------------------+\
+            "),
+        );
     }
 
     #[test]
