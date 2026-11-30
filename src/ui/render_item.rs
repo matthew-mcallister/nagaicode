@@ -530,9 +530,10 @@ mod tests {
         let item = ShRenderer.render_to_ui(&info).unwrap();
         assert_eq!(
             item.query("/").unwrap(),
-            json!({"type": "sh", "cmd_line": "echo hi", "stdout": "hi\n"})
+            json!({"type": "sh", "cmd_line": "echo hi", "stdout": "hi\n", "stderr": ""})
         );
         assert_eq!(item.query("/type").unwrap(), json!("sh"));
         assert_eq!(item.query("/stdout").unwrap(), json!("hi\n"));
+        assert_eq!(item.query("/stderr").unwrap(), json!(""));
     }
 }

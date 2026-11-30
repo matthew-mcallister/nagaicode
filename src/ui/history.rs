@@ -1442,7 +1442,7 @@ mod tests {
         // The item stores the parsed output; the renderer handles formatting.
         assert_eq!(
             h.query("/items/0/content").unwrap(),
-            json!({"type": "sh", "cmd_line": "echo hi", "stdout": "hello\n"})
+            json!({"type": "sh", "cmd_line": "echo hi", "stdout": "hello\n", "stderr": ""})
         );
 
         // Tool outputs render without a preceding tool call.

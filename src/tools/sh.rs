@@ -154,6 +154,7 @@ impl ToolRenderer for ShRenderer {
 pub struct ShRenderItem {
     cmd_line: String,
     stdout: String,
+    stderr: String,
 }
 
 impl ShRenderItem {
@@ -168,8 +169,12 @@ impl ShRenderItem {
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("invalid tool output"))?
             .to_owned();
-        // TODO: Render stderr if stdout empty. If both empty, return None.
-        Ok(Self { cmd_line, stdout })
+        let stderr = output
+            .get("stderr")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("invalid tool output"))?
+            .to_owned();
+        Ok(Self { cmd_line, stdout, stderr })
     }
 }
 
@@ -180,10 +185,12 @@ impl DataQuery for ShRenderItem {
                 "type": self.query("/type")?,
                 "cmd_line": self.query("/cmd_line")?,
                 "stdout": self.query("/stdout")?,
+                "stderr": self.query("/stderr")?,
             }))),
             "type" => Ok(QueryField::Value(json!("sh"))),
             "cmd_line" => Ok(QueryField::Value(self.cmd_line.clone().into())),
             "stdout" => Ok(QueryField::Value(self.stdout.clone().into())),
+            "stderr" => Ok(QueryField::Value(self.stderr.clone().into())),
             _ => Err(QueryError::InvalidField(field.to_string())),
         }
     }
@@ -196,7 +203,7 @@ impl RenderItem for ShRenderItem {
         width: usize,
         _resume_point: ResumePoint,
     ) -> (Vec<StyledString>, ResumePoint) {
-        let rows = render_sh_stdout(theme, width, &self.cmd_line, &self.stdout);
+        let rows = render_sh_output(theme, width, &self.cmd_line, &self.stdout, &self.stderr);
         (rows, Default::default())
     }
 }
@@ -204,19 +211,18 @@ impl RenderItem for ShRenderItem {
 const PADDING: usize = 2;
 const MAX_ROWS: usize = 11;
 
-fn render_sh_stdout(
+fn render_sh_output(
     theme: &Theme,
     width: usize,
     cmd_line: &str,
     stdout: &str,
+    stderr: &str,
 ) -> Vec<StyledString> {
-    if stdout.is_empty() {
-        return Vec::new();
-    }
-
     if width < 8 {
         return vec![];
     }
+
+    let output = if stdout.is_empty() { stderr } else { stdout };
 
     let style = Style::new(theme.text_base, theme.bg_prompt);
     let ellipsis_style = Style::new(theme.text_subtle, theme.bg_prompt);
@@ -250,16 +256,18 @@ fn render_sh_stdout(
     push_rows(&mut rows, &cmd_rows);
 
     // Output
-    let (head, tail) = ellipsize(inner_width, MAX_ROWS, stdout);
-    push_rows(&mut rows, &head);
-    if let Some(tail) = tail {
-        let mut s = StyledString::new(ellipsis_style, width);
-        s.push(&SPACES[..PADDING], PADDING);
-        s.push("...", 3);
-        s.push(&SPACES[..inner_width - 3], inner_width - 3);
-        s.push(&SPACES[..PADDING], PADDING);
-        rows.push(s);
-        push_rows(&mut rows, &tail);
+    if !output.is_empty() {
+        let (head, tail) = ellipsize(inner_width, MAX_ROWS, output);
+        push_rows(&mut rows, &head);
+        if let Some(tail) = tail {
+            let mut s = StyledString::new(ellipsis_style, width);
+            s.push(&SPACES[..PADDING], PADDING);
+            s.push("...", 3);
+            s.push(&SPACES[..inner_width - 3], inner_width - 3);
+            s.push(&SPACES[..PADDING], PADDING);
+            rows.push(s);
+            push_rows(&mut rows, &tail);
+        }
     }
 
     rows.push(padding);
@@ -290,16 +298,19 @@ mod tests {
         let item = ShRenderItem {
             cmd_line: "echo hi".into(),
             stdout: "hello\n".into(),
+            stderr: "".into(),
         };
         let expected = json!({
             "type": "sh",
             "cmd_line": "echo hi",
             "stdout": "hello\n",
+            "stderr": "",
         });
         assert_eq!(item.query("/").unwrap(), expected);
         assert_eq!(item.query("/type").unwrap(), json!("sh"));
         assert_eq!(item.query("/cmd_line").unwrap(), json!("echo hi"));
         assert_eq!(item.query("/stdout").unwrap(), json!("hello\n"));
+        assert_eq!(item.query("/stderr").unwrap(), json!(""));
         assert!(matches!(item.query("/missing"), Err(QueryError::InvalidField(_))));
     }
 
@@ -341,16 +352,50 @@ mod tests {
         );
 
         assert_eq!(
-            render(14, &json!({"command": "echo hi"}), &ok_output()).unwrap(),
-            ""
-        );
-        assert_eq!(
             render(7, &json!({"command": "echo hi"}), &output).unwrap(),
             ""
         );
 
         assert!(render(14, &json!({}), &ok_output()).is_err());
         assert!(render(14, &json!({"command": "echo hi"}), &json!({})).is_err());
+        assert!(render(14, &json!({"command": "echo hi"}), &json!({"stdout": "hi"})).is_err());
+    }
+
+    #[test]
+    fn test_sh_render_stderr_fallback() {
+        let theme = &THEME_DARK;
+        let style = Style::new(theme.text_base, theme.bg_prompt);
+
+        // stdout is empty, so stderr is rendered instead
+        let output = json!({"stdout": "", "stderr": "oops\n", "return_code": 1});
+        assert_eq!(
+            render(14, &json!({"command": "false"}), &output).unwrap(),
+            format!("{style}              \n{style}  $ false     \n{style}  oops        \n{style}              "),
+        );
+
+        // stdout wins when both streams have content
+        let output = json!({"stdout": "hi\n", "stderr": "oops\n", "return_code": 0});
+        assert_eq!(
+            render(14, &json!({"command": "false"}), &output).unwrap(),
+            format!("{style}              \n{style}  $ false     \n{style}  hi          \n{style}              "),
+        );
+    }
+
+    #[test]
+    fn test_sh_render_no_output() {
+        let theme = &THEME_DARK;
+        let style = Style::new(theme.text_base, theme.bg_prompt);
+        let output = json!({"stdout": "", "stderr": "", "return_code": 0});
+
+        // Neither stream has content, so only the command line is rendered
+        assert_eq!(
+            render(14, &json!({"command": "echo hi"}), &output).unwrap(),
+            format!("{style}              \n{style}  $ echo hi   \n{style}              "),
+        );
+        assert_eq!(
+            render(14, &json!({"command": "echo a\necho b"}), &output).unwrap(),
+            format!("{style}              \n{style}  $ echo a    \n{style}  echo b      \n{style}              "),
+        );
     }
 
     #[test]
@@ -360,9 +405,7 @@ mod tests {
         let output = json!({"stdout": "hi\n", "stderr": "", "return_code": 0});
         assert_eq!(
             render(14, &json!({"command": "echo a\necho b"}), &output).unwrap(),
-            format!(
-                "{style}              \n{style}  $ echo a    \n{style}  echo b      \n{style}  hi          \n{style}              "
-            )
+            format!("{style}              \n{style}  $ echo a    \n{style}  echo b      \n{style}  hi          \n{style}              "),
         );
     }
 
