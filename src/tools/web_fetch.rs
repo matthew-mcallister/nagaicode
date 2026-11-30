@@ -1,9 +1,11 @@
 use std::borrow::Cow;
+use std::io::Write;
 use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
 use fnv::FnvHashMap;
 use futures::future::BoxFuture;
+use futures::{Stream, StreamExt};
 use reqwest::header::{ACCEPT_ENCODING, HeaderMap, HeaderValue};
 use reqwest::{Method, Request, Url};
 use serde_json::{Value, json};
@@ -25,10 +27,9 @@ const MAX_CONTENT_LENGTH: u64 = 1_000_000;
 /// files are.
 /// 
 /// Limits:
-/// - Content-Length must be present and <= 1e6 bytes
+/// - Body limited to 1e6 bytes
 /// - Content-Type must be present and specify a text file type
 /// - Lines truncated at 2000 bytes
-// TODO: Cache downloaded documents.
 #[derive(Debug)]
 pub struct WebFetchTool {
     input_schema: Value,
@@ -126,27 +127,30 @@ impl Tool for WebFetchTool {
             if !is_text_content_type(content_type) {
                 return Err(anyhow!("{url}: unsupported content type '{content_type}'"));
             }
-            let length = content_length(&headers)
-                .ok_or_else(|| anyhow!("{url}: missing content-length"))?;
-            if length > MAX_CONTENT_LENGTH {
-                return Err(anyhow!(
-                    "{url}: content too large ({})",
-                    format_content_length(length)
-                ));
+            if let Some(length) = content_length(&headers) {
+                if length > MAX_CONTENT_LENGTH {
+                    return Err(anyhow!(
+                        "{url}: content too large ({})",
+                        format_content_length(length)
+                    ));
+                }
             }
 
-            let body = ResponseTrait::text(response)
+            let encoding = ResponseTrait::encoding(&response);
+            let mut buffer = Vec::with_capacity(MAX_CONTENT_LENGTH as usize);
+            let stream = ResponseTrait::bytes_stream(response);
+            read_to_limit(&mut buffer, stream, MAX_CONTENT_LENGTH as usize)
                 .await
-                .map_err(|e| anyhow!("{url}: (status {}) {e}", status.as_u16()))?;
+                .map_err(|e| anyhow!("{url}: {e}"))?;
             let response_time = start.elapsed().as_secs_f64();
-
+            let (body, _, _) = encoding.decode(&buffer);
             let body = if is_html_content_type(content_type) {
                 html_to_markdown_rs::convert(&body, None)
                     .map_err(|e| anyhow!("{url}: {e}"))?
                     .content
                     .ok_or_else(|| anyhow!("{url}: conversion produced no output"))?
             } else {
-                body
+                body.into_owned()
             };
 
             let (content, num_lines, next_line) =
@@ -300,6 +304,28 @@ fn format_content_length(length: u64) -> String {
     }
 }
 
+async fn read_to_limit<W: Write, E: std::error::Error + Send + Sync + 'static>(
+    mut dst: W,
+    stream: impl Stream<Item = Result<impl AsRef<[u8]>, E>>,
+    max_len: usize,
+) -> AnyResult<usize> {
+    let mut total = 0;
+    tokio::pin!(stream);
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        let chunk = chunk.as_ref();
+        if total + chunk.len() > max_len {
+            return Err(anyhow!(
+                "content too large ({})",
+                format_content_length(max_len as u64)
+            ));
+        }
+        dst.write_all(chunk)?;
+        total += chunk.len();
+    }
+    Ok(total)
+}
+
 fn header_map_to_json(headers: &HeaderMap) -> Value {
     let mut map: FnvHashMap<String, Vec<String>> = Default::default();
     for (name, value) in headers {
@@ -403,6 +429,26 @@ mod tests {
         assert_eq!(output["content"], json!("hello"));
         assert_eq!(output["num_lines"], json!(1));
         assert_eq!(output.get("next_line"), None);
+    }
+
+    #[tokio::test]
+    async fn test_missing_content_length() {
+        let mut f = Fixture::new();
+        let url = "https://example.com/";
+        let headers = [("content-type", "text/plain")];
+        let output = f.fetch(url, StatusCode::OK, "hello", &headers).await.unwrap();
+        assert_eq!(output["content"], json!("hello"));
+        assert_eq!(output["num_lines"], json!(1));
+    }
+
+    #[tokio::test]
+    async fn test_content_too_large() {
+        let mut f = Fixture::new();
+        let url = "https://example.com/";
+        let headers = [("content-type", "text/plain")];
+        let body = "a".repeat(MAX_CONTENT_LENGTH as usize + 1);
+        let err = f.fetch(url, StatusCode::OK, &body, &headers).await.unwrap_err();
+        assert_eq!(err.to_string(), "https://example.com/: content too large (1000.0 kb)");
     }
 
     #[tokio::test]

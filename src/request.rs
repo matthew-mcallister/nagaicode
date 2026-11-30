@@ -1,7 +1,8 @@
 //! Async HTTP request wrapper library with mock support.
 
+use bytes::Bytes;
 use hyper::header::{HeaderValue, USER_AGENT};
-use reqwest::header::HeaderMap;
+use reqwest::header::{CONTENT_TYPE, HeaderMap};
 use reqwest_eventsource::{Event, EventSource};
 use futures::{Stream, StreamExt};
 use reqwest::{Request, RequestBuilder, StatusCode};
@@ -122,6 +123,10 @@ pub trait Response: Sized {
 
     fn headers(&self) -> &HeaderMap;
 
+    fn encoding(&self) -> &'static encoding_rs::Encoding;
+
+    fn bytes_stream(self) -> impl Stream<Item = Result<Bytes, RequestError>>;
+
     #[allow(async_fn_in_trait)]
     async fn text(self) -> Result<String, RequestError>;
 
@@ -144,8 +149,18 @@ impl Response for reqwest::Response {
         self.headers()
     }
 
+    fn encoding(&self) -> &'static encoding_rs::Encoding {
+        response_encoding(self.headers())
+    }
+
+    fn bytes_stream(self) -> impl Stream<Item = Result<Bytes, RequestError>> {
+        reqwest::Response::bytes_stream(self).map(|chunk| chunk.map_err(RequestError::from))
+    }
+
     async fn text(self) -> Result<String, RequestError> {
-        Ok(self.text().await?)
+        let encoding = self.encoding();
+        let body = self.bytes().await?;
+        Ok(decode_text(&body, encoding))
     }
 
     async fn json<T: DeserializeOwned>(self) -> Result<T, RequestError> {
@@ -155,6 +170,23 @@ impl Response for reqwest::Response {
     fn error_for_status(self) -> Result<Self, RequestError> {
         Ok(self.error_for_status()?)
     }
+}
+
+fn response_encoding(headers: &HeaderMap) -> &'static encoding_rs::Encoding {
+    let charset = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<mime::Mime>().ok())
+        .and_then(|mime| mime.get_param("charset").map(|charset| charset.as_str().to_owned()));
+    charset
+        .as_deref()
+        .and_then(|charset| encoding_rs::Encoding::for_label(charset.as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8)
+}
+
+fn decode_text(body: &[u8], encoding: &'static encoding_rs::Encoding) -> String {
+    let (text, _, _) = encoding.decode(body);
+    text.into_owned()
 }
 
 fn version_string(version: reqwest::Version) -> String {
@@ -201,6 +233,7 @@ pub mod test_client {
     use std::sync::{Arc, Mutex};
 
     use fnv::FnvHashMap;
+    use bytes::Bytes;
     use futures::Stream;
     use reqwest::{Request, StatusCode};
     use reqwest::header::HeaderMap;
@@ -228,6 +261,14 @@ pub mod test_client {
 
         fn headers(&self) -> &HeaderMap {
             &self.headers
+        }
+
+        fn encoding(&self) -> &'static encoding_rs::Encoding {
+            encoding_rs::UTF_8
+        }
+
+        fn bytes_stream(self) -> impl Stream<Item = Result<Bytes, RequestError>> {
+            futures::stream::iter([Ok::<Bytes, RequestError>(Bytes::from(self.body))])
         }
 
         async fn text(self) -> Result<String, RequestError> {
