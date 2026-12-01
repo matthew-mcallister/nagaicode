@@ -245,7 +245,7 @@ pub mod test_client {
 
     #[derive(Clone, Debug)]
     pub struct Response {
-        pub body: String,
+        pub body: Bytes,
         pub status: StatusCode,
         pub headers: HeaderMap,
     }
@@ -264,19 +264,20 @@ pub mod test_client {
         }
 
         fn encoding(&self) -> &'static encoding_rs::Encoding {
-            encoding_rs::UTF_8
+            super::response_encoding(&self.headers)
         }
 
         fn bytes_stream(self) -> impl Stream<Item = Result<Bytes, RequestError>> {
-            futures::stream::iter([Ok::<Bytes, RequestError>(Bytes::from(self.body))])
+            futures::stream::iter([Ok::<Bytes, RequestError>(self.body)])
         }
 
         async fn text(self) -> Result<String, RequestError> {
-            Ok(self.body.clone())
+            let encoding = self.encoding();
+            Ok(super::decode_text(&self.body, encoding))
         }
 
         async fn json<T: serde::de::DeserializeOwned>(self) -> Result<T, RequestError> {
-            Ok(serde_json::from_str(&self.body)?)
+            Ok(serde_json::from_slice(&self.body)?)
         }
 
         fn error_for_status(self) -> Result<Self, RequestError> {
@@ -376,7 +377,7 @@ pub mod test_client {
                 let response = client.execute(request).await?;
                 let status = response.status();
                 let headers = response.headers().clone();
-                let body = response.text().await?;
+                let body = response.bytes().await?;
                 return Ok(Response { body, status, headers });
             }
             let url = request.url().to_string();
@@ -422,6 +423,7 @@ mod tests {
     use super::test_client::{ResponseData, Response};
     use crate::request::Client;
     use crate::testing::QueueStream;
+    use bytes::Bytes;
     use futures::StreamExt;
     use reqwest::{Method, StatusCode};
     use reqwest::header::HeaderMap;
@@ -435,7 +437,7 @@ mod tests {
             .unwrap()
     }
 
-    fn make_response(status: StatusCode, body: impl Into<String>) -> ResponseData {
+    fn make_response(status: StatusCode, body: impl Into<Bytes>) -> ResponseData {
         ResponseData::Http(Ok(Response {
             body: body.into(),
             status,
@@ -515,7 +517,7 @@ mod tests {
         ]);
         for expected in ["1", "2"] {
             let resp = client.execute(build_request(Method::GET, multi_url)).await.unwrap();
-            assert_eq!(resp.body, expected);
+            assert_eq!(&resp.body[..], expected.as_bytes());
         }
 
         // clear_responses
@@ -523,6 +525,6 @@ mod tests {
         client.clear_responses();
         client.add_response(multi_url, make_response(StatusCode::OK, "fresh"));
         let resp = client.execute(build_request(Method::GET, multi_url)).await.unwrap();
-        assert_eq!(resp.body, "fresh");
+        assert_eq!(&resp.body[..], &b"fresh"[..]);
     }
 }

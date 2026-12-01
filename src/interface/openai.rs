@@ -612,6 +612,7 @@ mod tests {
     use crate::request::RequestError;
     use crate::request::test_client::{Response, ResponseData};
     use crate::testing::QueueStream;
+    use bytes::Bytes;
     use reqwest::StatusCode;
     use reqwest::header::HeaderMap;
     use reqwest_eventsource::Event;
@@ -646,7 +647,7 @@ mod tests {
 
     fn http_ok(body: &str) -> ResponseData {
         ResponseData::Http(Ok(Response {
-            body: body.to_owned(),
+            body: Bytes::copy_from_slice(body.as_bytes()),
             status: StatusCode::OK,
             headers: HeaderMap::new(),
         }))

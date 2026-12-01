@@ -107,6 +107,7 @@ async fn mock_inference(app: &mut App) {
     use crate::provider::Provider;
     use crate::request::test_client::{Response, ResponseData};
     use crate::testing::QueueStream;
+    use bytes::Bytes;
 
     const BASE_URL: &str = "https://api.openai.com/v1";
     const PROVIDER_NAME: &str = "deepseek";
@@ -184,7 +185,7 @@ async fn mock_inference(app: &mut App) {
     app.client_mut().add_response(
         &format!("{BASE_URL}/models"),
         ResponseData::Http(Ok(Response {
-            body: json!({"data": [{"id": MODEL_ID}]}).to_string(),
+            body: Bytes::from(json!({"data": [{"id": MODEL_ID}]}).to_string()),
             status: StatusCode::OK,
             headers: HeaderMap::new(),
         })),

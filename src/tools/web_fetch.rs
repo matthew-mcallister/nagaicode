@@ -1,3 +1,4 @@
+// TODO: Cache downloaded files
 use std::borrow::Cow;
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -15,7 +16,7 @@ use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
-use crate::request::{Client, Response as ResponseTrait};
+use crate::request::{Client, DefaultClient, Response as ResponseTrait};
 use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
 use crate::tools::read::paginate;
 use crate::ui::render_item::{ErrorRenderItem, SystemRenderItem, RenderItem};
@@ -23,14 +24,17 @@ use crate::ui::render_item::{ErrorRenderItem, SystemRenderItem, RenderItem};
 const TIMEOUT_SECS: u64 = 120;
 const MAX_CONTENT_LENGTH: u64 = 1_000_000;
 
-/// Fetches text documents from the web, including HTML. HTML documents are
-/// automatically converted to Markdown. Documents are paginated just as text
-/// files are.
+/// Fetches text documents from the web, including HTML.
+/// 
+/// HTML documents are automatically converted to Markdown. Documents
+/// are paginated just as text files are. MIME type will be inferred
+/// from the Content-Type header if possible, otherwise an attempt will
+/// be made to infer it from the response body.
 /// 
 /// Limits:
-/// - Body limited to 1e6 bytes
-/// - Content-Type must be present and specify a text file type
+/// - Body limited to 1MB
 /// - Lines truncated at 2000 bytes
+// TODO: Configuration
 #[derive(Debug)]
 pub struct WebFetchTool {
     input_schema: Value,
@@ -50,6 +54,66 @@ impl WebFetchTool {
                 "additionalProperties": false,
             }),
         }
+    }
+
+    async fn do_fetch<'a>(
+        &'a self,
+        client: &DefaultClient,
+        url: &Url,
+        start_line: i64,
+        max_lines: i64,
+    ) -> AnyResult<Value> {
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(anyhow!("unsupported URL scheme '{}'", url.scheme()));
+        }
+
+        let mut request = Request::new(Method::GET, url.clone());
+        request.headers_mut().insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+        *request.timeout_mut() = Some(Duration::from_secs(TIMEOUT_SECS));
+
+        let start = Instant::now();
+        let response = Client::execute(client, request).await?;
+        let status = ResponseTrait::status(&response);
+        let version = ResponseTrait::version(&response);
+        let headers = header_map_to_json(ResponseTrait::headers(&response));
+        let kind = declared_kind(header_value(&headers, "content-type"))?;
+        if let Some(length) = content_length(&headers) {
+            if length > MAX_CONTENT_LENGTH {
+                return Err(anyhow!(
+                    "content too large ({})",
+                    format_content_length(length)
+                ));
+            }
+        }
+
+        let encoding = ResponseTrait::encoding(&response);
+        let mut buffer = Vec::with_capacity(MAX_CONTENT_LENGTH as usize);
+        let stream = ResponseTrait::bytes_stream(response);
+        read_to_limit(&mut buffer, stream, MAX_CONTENT_LENGTH as usize).await?;
+        let response_time = start.elapsed().as_secs_f64();
+        let kind = kind.map_or_else(|| inferred_kind(&buffer), Ok)?;
+        let (body, _, _) = encoding.decode(&buffer);
+        let body = if matches!(kind, DocKind::Html) {
+            html_to_markdown_rs::convert(&body, None)?.content.unwrap_or("".into())
+        } else {
+            body.into_owned()
+        };
+
+        let (content, num_lines, next_line) =
+            paginate(body.split_inclusive('\n').map(Ok), start_line, max_lines)?;
+        let mut output = json!({
+            "url": url.as_str(),
+            "version": version,
+            "status": status.as_u16(),
+            "headers": headers,
+            "response_time": response_time,
+            "content": content,
+            "num_lines": num_lines,
+        });
+        if let Some(next_line) = next_line {
+            output["next_line"] = json!(next_line);
+        }
+        Ok(output)
     }
 }
 
@@ -90,7 +154,7 @@ impl Tool for WebFetchTool {
         &'a self,
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
-        Box::pin(async move {
+        Box::pin(async move { 
             let input = info.input;
             let invalid = || anyhow!("arguments don't match schema");
             let url = input
@@ -108,68 +172,13 @@ impl Tool for WebFetchTool {
             if max_lines < 1 {
                 return Err(invalid());
             }
-
             let url = Url::parse(url).map_err(|e| anyhow!("invalid url: {e}"))?;
-            if !matches!(url.scheme(), "http" | "https") {
-                return Err(anyhow!("{url}: unsupported scheme '{}'", url.scheme()));
-            }
-
-            let mut request = Request::new(Method::GET, url.clone());
-            request.headers_mut().insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
-            *request.timeout_mut() = Some(Duration::from_secs(TIMEOUT_SECS));
-
-            let start = Instant::now();
-            let response = Client::execute(info.client, request).await?;
-            let status = ResponseTrait::status(&response);
-            let version = ResponseTrait::version(&response);
-            let headers = header_map_to_json(ResponseTrait::headers(&response));
-            let content_type = header_value(&headers, "content-type")
-                .ok_or_else(|| anyhow!("{url}: missing content-type"))?;
-            let mime = content_type.parse::<Mime>().ok();
-            let Some(kind) = mime.as_ref().and_then(classify) else {
-                return Err(anyhow!("{url}: unsupported content type '{content_type}'"));
-            };
-            if let Some(length) = content_length(&headers) {
-                if length > MAX_CONTENT_LENGTH {
-                    return Err(anyhow!(
-                        "{url}: content too large ({})",
-                        format_content_length(length)
-                    ));
-                }
-            }
-
-            let encoding = ResponseTrait::encoding(&response);
-            let mut buffer = Vec::with_capacity(MAX_CONTENT_LENGTH as usize);
-            let stream = ResponseTrait::bytes_stream(response);
-            read_to_limit(&mut buffer, stream, MAX_CONTENT_LENGTH as usize)
-                .await
-                .map_err(|e| anyhow!("{url}: {e}"))?;
-            let response_time = start.elapsed().as_secs_f64();
-            let (body, _, _) = encoding.decode(&buffer);
-            let body = if matches!(kind, DocKind::Html) {
-                html_to_markdown_rs::convert(&body, None)
-                    .map_err(|e| anyhow!("{url}: {e}"))?
-                    .content
-                    .ok_or_else(|| anyhow!("{url}: conversion produced no output"))?
-            } else {
-                body.into_owned()
-            };
-
-            let (content, num_lines, next_line) =
-                paginate(body.split_inclusive('\n').map(Ok), start_line, max_lines)?;
-            let mut output = json!({
-                "url": url.as_str(),
-                "version": version,
-                "status": status.as_u16(),
-                "headers": headers,
-                "response_time": response_time,
-                "content": content,
-                "num_lines": num_lines,
-            });
-            if let Some(next_line) = next_line {
-                output["next_line"] = json!(next_line);
-            }
-            Ok(output)
+            self.do_fetch(
+                info.client,
+                &url,
+                start_line,
+                max_lines,
+            ).await.map_err(|e| anyhow!("{url}: {e}"))
         })
     }
 }
@@ -283,35 +292,41 @@ enum DocKind {
     Text,
 }
 
-fn classify(mime: &Mime) -> Option<DocKind> {
-    if mime.type_() == mime::TEXT {
-        return Some(match mime.subtype() {
-            mime::HTML => DocKind::Html,
-            _ => DocKind::Text,
-        });
-    }
-    if is_xhtml(mime) {
-        return Some(DocKind::Html);
-    }
-    let is_text = matches!(mime.suffix(), Some(mime::JSON) | Some(mime::XML))
-        || (mime.type_() == mime::APPLICATION && is_text_application(mime.subtype()));
-    is_text.then_some(DocKind::Text)
+fn classify(mime: &Mime) -> AnyResult<DocKind> {
+    Ok(match (
+        mime.type_().to_string().to_lowercase().as_str(),
+        mime.subtype().to_string().to_lowercase().as_str(),
+        mime.suffix().map(|s| s.to_string().to_lowercase()).as_deref(),
+    ) {
+        ("text", "html", _) => DocKind::Html,
+        ("text", _, _) => DocKind::Text,
+        ("application", "xhtml", Some("xml")) => DocKind::Html,
+        (_, _, Some("json" | "xml")) => DocKind::Text,
+        (
+            "application",
+                | "json"
+                | "xml"
+                | "javascript"
+                | "x-javascript"
+                | "toml"
+                | "yaml"
+                | "x-yaml",
+            _,
+        ) => DocKind::Text,
+        _ => return Err(anyhow!("unsupported content type '{mime}'")),
+    })
 }
 
-fn is_xhtml(mime: &Mime) -> bool {
-    mime.type_() == mime::APPLICATION
-        && mime.subtype() == "xhtml"
-        && mime.suffix() == Some(mime::XML)
+fn declared_kind(content_type: Option<&str>) -> AnyResult<Option<DocKind>> {
+    let Some(content_type) = content_type else { return Ok(None) };
+    let Ok(mime) = content_type.parse::<Mime>() else { return Ok(None) };
+    if mime.subtype() == "octet-stream" { return Ok(None); }
+    Ok(Some(classify(&mime)?))
 }
 
-fn is_text_application(subtype: mime::Name<'_>) -> bool {
-    subtype == mime::JSON
-        || subtype == mime::XML
-        || subtype == mime::JAVASCRIPT
-        || subtype == "x-javascript"
-        || subtype == "toml"
-        || subtype == "yaml"
-        || subtype == "x-yaml"
+fn inferred_kind(body: &[u8]) -> AnyResult<DocKind> {
+    let mime = todo!();
+    classify(mime)
 }
 
 fn format_content_length(length: u64) -> String {
@@ -379,6 +394,7 @@ mod tests {
 
     use crate::app::App;
     use crate::request::test_client::{Response, ResponseData};
+    use bytes::Bytes;
 
     fn input(url: &str) -> Value {
         json!({ "url": url, "start_line": 1, "max_lines": 10 })
@@ -404,7 +420,7 @@ mod tests {
             &mut self,
             url: &str,
             status: StatusCode,
-            body: &str,
+            body: impl AsRef<[u8]>,
             headers: &[(&str, &str)],
         ) -> AnyResult<Value> {
             let input = input(url);
@@ -415,7 +431,7 @@ mod tests {
             &mut self,
             url: &str,
             status: StatusCode,
-            body: &str,
+            body: impl AsRef<[u8]>,
             headers: &[(&str, &str)],
             input: &Value,
         ) -> AnyResult<Value> {
@@ -427,7 +443,7 @@ mod tests {
                 );
             }
             self.app.client_mut().add_response(url, ResponseData::Http(Ok(Response {
-                body: body.to_owned(),
+                body: Bytes::copy_from_slice(body.as_ref()),
                 status,
                 headers: header_map,
             })));
@@ -457,6 +473,28 @@ mod tests {
         let output = f.fetch(url, StatusCode::OK, "hello", &headers).await.unwrap();
         assert_eq!(output["content"], json!("hello"));
         assert_eq!(output["num_lines"], json!(1));
+    }
+
+    #[tokio::test]
+    async fn test_missing_content_type() {
+        let mut f = Fixture::new();
+        let url = "https://example.com/";
+
+        // Detects plaintext
+        let output = f.fetch(url, StatusCode::OK, "Hello, world", &[]).await.unwrap();
+        assert_eq!(output["content"], json!("Hello, world"));
+
+        // Detects HTML
+        let output = f.fetch(url, StatusCode::OK, "<html><body><h1>Hello world</h1></body></html>", &[]).await.unwrap();
+        assert_eq!(output["content"], json!("# Hello world"));
+
+        // Chokes on PNG header
+        let err = f.fetch(url, StatusCode::OK, b"\x89PNG\x0D\x0A\x1A\x0A", &[]).await.unwrap_err();
+        assert_eq!(err.to_string(), "unsupported content type: 'image/png'");
+
+        // Chokes on random binary
+        let err = f.fetch(url, StatusCode::OK, [255, 255, 255, 255], &[]).await.unwrap_err();
+        assert_eq!(err.to_string(), "unknown content type");
     }
 
     #[tokio::test]
