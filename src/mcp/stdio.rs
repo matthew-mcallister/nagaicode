@@ -126,6 +126,7 @@ impl StdioEventLoop {
 
     // TODO: Pipe stderr and log when resetting
     async fn spawn(&mut self) -> std::io::Result<()> {
+        trace!("mcp server '{}': running {:?}", self.name, self.command);
         if self.process.is_none() {
             let mut child = self.command.spawn()?;
             self.process = Some(Process {
@@ -158,7 +159,7 @@ impl StdioEventLoop {
                         error!("mcp server '{}': {}", self.name, e);
                     },
                     Err(StdioError::NotSent) => {
-                        error!("mcp server '{}': dead subprocess, request not sent", self.name);
+                        debug!("mcp server '{}': dead subprocess, requests not sent", self.name);
                     }
                     Err(StdioError::Terminated) => {
                         debug!("mcp server '{}': shutting down", self.name);
@@ -177,9 +178,13 @@ impl StdioEventLoop {
         self.spawn().await?;
         let mut line = String::new();
         loop {
+            if !self.is_process_alive() {
+                return Err(StdioError::PipeError(std::io::ErrorKind::BrokenPipe.into()));
+            }
             tokio::select! {
                 res = self.process.as_mut().unwrap().stdout.read_line(&mut line) => {
                     res?;
+                    if line.is_empty() { continue; }
                     self.handle_response(&line).await?;
                     line.clear();
                     return Ok(());
@@ -230,7 +235,7 @@ impl StdioEventLoop {
     }
 
     async fn handle_response(&mut self, line: &str) -> std::io::Result<()> {
-        if line.is_empty() { return Ok(()); }
+        assert!(!line.is_empty());
         trace!("mcp server '{}': received message: {}", self.name, line);
         let response: Response = serde_json::from_str(line)?;
         if let Some(id) = response.id.as_ref().and_then(|id| id.as_u64())
@@ -492,8 +497,16 @@ mod tests {
         assert_eq!(error.code, -32000);
         assert_eq!(error.message, "boom");
 
-        // FIXME: This should fail permanently, not time out
-        assert!(server.call_tool("abort", json!({}), timeout).await.is_err());
+        let e = server.call_tool("abort", json!({}), timeout).await.unwrap_err();
+        assert_eq!(e.to_string(), "lost connection to mcp server");
+    }
+
+    #[tokio::test]
+    async fn test_timeout() {
+        let server = toy_server();
+        let timeout = Duration::from_millis(200);
+        let e = server.call_tool("stall", json!({}), timeout).await.unwrap_err();
+        assert_eq!(e.to_string(), "mcp request timed out");
     }
 
     #[tokio::test]

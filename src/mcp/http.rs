@@ -7,7 +7,7 @@ use std::time::Duration;
 use fnv::FnvHasher;
 use futures::future::BoxFuture;
 use hyper::Method;
-use log::error;
+use log::{error, trace};
 use reqwest::Request;
 use serde_json::Map;
 use tokio::process::Command;
@@ -160,6 +160,7 @@ impl HttpServiceLoop {
     }
 
     async fn try_select(&mut self) -> Result<!, TransportError> {
+        trace!("mcp server '{}': running {:?}", self.name, self.command);
         let mut child = self.command.spawn()?;
         tokio::select! {
             res = self.healthcheck() => res,

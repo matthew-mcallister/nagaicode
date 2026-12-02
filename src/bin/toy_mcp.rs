@@ -329,7 +329,7 @@ fn parse_port(value: Option<&str>) -> u16 {
 
 #[tokio::main]
 async fn main() {
-    nagai::logging::init_logging(&Dirs::new().unwrap()).unwrap();
+    nagai::logging::init_logging(&Dirs::new().unwrap());
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("stdio") => serve_stdio().await.unwrap(),

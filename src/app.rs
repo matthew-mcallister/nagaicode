@@ -173,7 +173,7 @@ impl App {
             client,
             dirs,
         } = env;
-        crate::logging::init_logging(&dirs)?;
+        crate::logging::init_logging(&dirs);
         let config = Arc::new(Config::load(&dirs)?);
         let (w, h) = terminal.size()?;
         let theme = &THEME_DARK;
