@@ -1,3 +1,5 @@
+// TODO: Switch all tools to Serde-based input and output coding
+
 use std::borrow::Cow;
 use std::path::Path;
 use std::sync::{Arc, RwLock, RwLockReadGuard};

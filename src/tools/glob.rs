@@ -171,12 +171,19 @@ impl ToolRenderer for GlobRenderer {
     }
 
     fn render_to_ui(&self, info: &ToolRenderInfo) -> AnyResult<Box<dyn RenderItem>> {
-        let input = info.args;
-        let pattern = input
+        let pattern = info.args
             .get("pattern")
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("invalid tool input"))?;
-        Ok(Box::new(SystemRenderItem::new(format!("Glob {pattern}"))))
+        let results = info.output
+            .get("results")
+            .and_then(Value::as_array)
+            .ok_or_else(|| anyhow!("invalid tool input"))?;
+        Ok(Box::new(SystemRenderItem::new(format!(
+            "Glob {pattern} ({} result{})",
+            results.len(),
+            if results.len() == 1 { "" } else { "s" },
+        ))))
     }
 
     // Output looks like this:

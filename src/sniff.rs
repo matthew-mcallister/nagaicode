@@ -108,7 +108,8 @@ fn sniff_encoding(content: &[u8]) -> Option<&'static Encoding> {
     } else if looks_like_utf8(content) {
         Some(encoding_rs::UTF_8)
     } else {
-        // TODO: integrate ICU
+        // TODO: Implement or find a library for HTML charset scan, UTF16 w/o
+        // BOM, and non-Unicode encodings
         None
     }
 }
