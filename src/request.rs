@@ -1,6 +1,7 @@
 //! Async HTTP request wrapper library with mock support.
 
 use bytes::Bytes;
+use encoding_rs::Encoding;
 use hyper::header::{HeaderValue, USER_AGENT};
 use reqwest::header::{CONTENT_TYPE, HeaderMap};
 use reqwest_eventsource::{Event, EventSource};
@@ -10,6 +11,8 @@ use serde::de::DeserializeOwned;
 
 #[cfg(not(test))]
 pub type DefaultClient = reqwest::Client;
+use crate::sniff::guess_encoding;
+
 #[cfg(test)]
 pub use self::test_client::DefaultClient;
 
@@ -123,12 +126,21 @@ pub trait Response: Sized {
 
     fn headers(&self) -> &HeaderMap;
 
-    fn encoding(&self) -> &'static encoding_rs::Encoding;
+    fn headers_mut(&mut self) -> &mut HeaderMap;
+
+    #[allow(async_fn_in_trait)]
+    async fn bytes(self) -> Result<Bytes, RequestError>;
 
     fn bytes_stream(self) -> impl Stream<Item = Result<Bytes, RequestError>>;
 
     #[allow(async_fn_in_trait)]
-    async fn text(self) -> Result<String, RequestError>;
+    async fn text(mut self) -> Result<String, RequestError> {
+        let headers = std::mem::take(self.headers_mut());
+        let body = self.bytes().await?;
+        let content_type = headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok());
+        let encoding = guess_encoding(content_type, &body);
+        Ok(decode_text(&body, encoding))
+    }
 
     #[allow(async_fn_in_trait)]
     async fn json<T: DeserializeOwned>(self) -> Result<T, RequestError>;
@@ -149,18 +161,16 @@ impl Response for reqwest::Response {
         self.headers()
     }
 
-    fn encoding(&self) -> &'static encoding_rs::Encoding {
-        response_encoding(self.headers())
+    fn headers_mut(&mut self) -> &mut HeaderMap {
+        self.headers_mut()
+    }
+
+    async fn bytes(self) -> Result<Bytes, RequestError> {
+        Ok(reqwest::Response::bytes(self).await?)
     }
 
     fn bytes_stream(self) -> impl Stream<Item = Result<Bytes, RequestError>> {
         reqwest::Response::bytes_stream(self).map(|chunk| chunk.map_err(RequestError::from))
-    }
-
-    async fn text(self) -> Result<String, RequestError> {
-        let encoding = self.encoding();
-        let body = self.bytes().await?;
-        Ok(decode_text(&body, encoding))
     }
 
     async fn json<T: DeserializeOwned>(self) -> Result<T, RequestError> {
@@ -172,19 +182,7 @@ impl Response for reqwest::Response {
     }
 }
 
-fn response_encoding(headers: &HeaderMap) -> &'static encoding_rs::Encoding {
-    let charset = headers
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<mime::Mime>().ok())
-        .and_then(|mime| mime.get_param("charset").map(|charset| charset.as_str().to_owned()));
-    charset
-        .as_deref()
-        .and_then(|charset| encoding_rs::Encoding::for_label(charset.as_bytes()))
-        .unwrap_or(encoding_rs::UTF_8)
-}
-
-fn decode_text(body: &[u8], encoding: &'static encoding_rs::Encoding) -> String {
+fn decode_text(body: &[u8], encoding: &'static Encoding) -> String {
     let (text, _, _) = encoding.decode(body);
     text.into_owned()
 }
@@ -263,17 +261,16 @@ pub mod test_client {
             &self.headers
         }
 
-        fn encoding(&self) -> &'static encoding_rs::Encoding {
-            super::response_encoding(&self.headers)
+        fn headers_mut(&mut self) -> &mut HeaderMap {
+            &mut self.headers
+        }
+
+        async fn bytes(self) -> Result<Bytes, RequestError> {
+            Ok(self.body)
         }
 
         fn bytes_stream(self) -> impl Stream<Item = Result<Bytes, RequestError>> {
             futures::stream::iter([Ok::<Bytes, RequestError>(self.body)])
-        }
-
-        async fn text(self) -> Result<String, RequestError> {
-            let encoding = self.encoding();
-            Ok(super::decode_text(&self.body, encoding))
         }
 
         async fn json<T: serde::de::DeserializeOwned>(self) -> Result<T, RequestError> {

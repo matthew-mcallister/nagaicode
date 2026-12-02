@@ -36,6 +36,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
 mime = "0.3"
+infer = { version = "0.22", default-features = false, features = ["alloc"] }
 encoding_rs = "0.8"
 futures = "0.3"
 fnv = "1.0.7"

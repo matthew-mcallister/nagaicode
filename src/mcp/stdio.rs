@@ -492,6 +492,7 @@ mod tests {
         assert_eq!(error.code, -32000);
         assert_eq!(error.message, "boom");
 
+        // FIXME: This should fail permanently, not time out
         assert!(server.call_tool("abort", json!({}), timeout).await.is_err());
     }
 

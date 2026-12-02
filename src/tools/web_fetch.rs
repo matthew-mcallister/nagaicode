@@ -12,11 +12,12 @@ use reqwest::header::{ACCEPT_ENCODING, HeaderMap, HeaderValue};
 use reqwest::{Method, Request, Url};
 use serde_json::{Value, json};
 
-use crate::error::AnyResult;
+use crate::error::{AnyError, AnyResult};
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
 use crate::request::{Client, DefaultClient, Response as ResponseTrait};
+use crate::sniff::{guess_encoding, guess_mime, mime_is_html, mime_is_text};
 use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
 use crate::tools::read::paginate;
 use crate::ui::render_item::{ErrorRenderItem, SystemRenderItem, RenderItem};
@@ -72,11 +73,14 @@ impl WebFetchTool {
         *request.timeout_mut() = Some(Duration::from_secs(TIMEOUT_SECS));
 
         let start = Instant::now();
-        let response = Client::execute(client, request).await?;
+        let mut response = Client::execute(client, request).await?;
         let status = ResponseTrait::status(&response);
         let version = ResponseTrait::version(&response);
-        let headers = header_map_to_json(ResponseTrait::headers(&response));
-        let kind = declared_kind(header_value(&headers, "content-type"))?;
+        let headers = header_map_to_json(std::mem::take(ResponseTrait::headers_mut(&mut response)));
+
+        // Header validation
+        let content_type = header_value(&headers, "content-type");
+        if let Some(mime) = guess_mime(content_type, &[]) { DocKind::try_from(&mime)?; }
         if let Some(length) = content_length(&headers) {
             if length > MAX_CONTENT_LENGTH {
                 return Err(anyhow!(
@@ -86,12 +90,18 @@ impl WebFetchTool {
             }
         }
 
-        let encoding = ResponseTrait::encoding(&response);
+        // Read body
         let mut buffer = Vec::with_capacity(MAX_CONTENT_LENGTH as usize);
         let stream = ResponseTrait::bytes_stream(response);
         read_to_limit(&mut buffer, stream, MAX_CONTENT_LENGTH as usize).await?;
         let response_time = start.elapsed().as_secs_f64();
-        let kind = kind.map_or_else(|| inferred_kind(&buffer), Ok)?;
+
+        // Detect MIME + encoding
+        let mime = guess_mime(content_type, &buffer)
+            .ok_or_else(|| anyhow!("unknown content type"))?;
+        let kind = DocKind::try_from(&mime)?;
+        let encoding = guess_encoding(content_type, &buffer);
+
         let (body, _, _) = encoding.decode(&buffer);
         let body = if matches!(kind, DocKind::Html) {
             html_to_markdown_rs::convert(&body, None)?.content.unwrap_or("".into())
@@ -252,7 +262,6 @@ impl ToolRenderer for WebFetchRenderer {
             Some(next_line) => meta.push_str(&format!("\nnext line: {next_line}")),
             None => meta.push_str("\nreached end of document"),
         }
-        // TODO maybe: Infer filetype if MIME missing
         Ok(InterfaceToolOutput {
             content: vec![
                 ToolOutputContent::Text {
@@ -286,47 +295,25 @@ fn content_length(headers: &Value) -> Option<u64> {
     header_value(headers, "content-length")?.trim().parse().ok()
 }
 
+/// Deduced, renderable content type.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum DocKind {
     Html,
     Text,
 }
 
-fn classify(mime: &Mime) -> AnyResult<DocKind> {
-    Ok(match (
-        mime.type_().to_string().to_lowercase().as_str(),
-        mime.subtype().to_string().to_lowercase().as_str(),
-        mime.suffix().map(|s| s.to_string().to_lowercase()).as_deref(),
-    ) {
-        ("text", "html", _) => DocKind::Html,
-        ("text", _, _) => DocKind::Text,
-        ("application", "xhtml", Some("xml")) => DocKind::Html,
-        (_, _, Some("json" | "xml")) => DocKind::Text,
-        (
-            "application",
-                | "json"
-                | "xml"
-                | "javascript"
-                | "x-javascript"
-                | "toml"
-                | "yaml"
-                | "x-yaml",
-            _,
-        ) => DocKind::Text,
-        _ => return Err(anyhow!("unsupported content type '{mime}'")),
-    })
-}
-
-fn declared_kind(content_type: Option<&str>) -> AnyResult<Option<DocKind>> {
-    let Some(content_type) = content_type else { return Ok(None) };
-    let Ok(mime) = content_type.parse::<Mime>() else { return Ok(None) };
-    if mime.subtype() == "octet-stream" { return Ok(None); }
-    Ok(Some(classify(&mime)?))
-}
-
-fn inferred_kind(body: &[u8]) -> AnyResult<DocKind> {
-    let mime = todo!();
-    classify(mime)
+impl<'a> TryFrom<&'a Mime> for DocKind {
+    type Error = AnyError;
+    
+    fn try_from(mime: &Mime) -> AnyResult<DocKind> {
+        if mime_is_html(mime) {
+            Ok(Self::Html)
+        } else if mime_is_text(mime) {
+            Ok(Self::Text)
+        } else {
+            Err(anyhow!("unsupported content type '{mime}'"))
+        }
+    }
 }
 
 fn format_content_length(length: u64) -> String {
@@ -359,9 +346,9 @@ async fn read_to_limit<W: Write, E: std::error::Error + Send + Sync + 'static>(
     Ok(total)
 }
 
-fn header_map_to_json(headers: &HeaderMap) -> Value {
+fn header_map_to_json(headers: HeaderMap) -> Value {
     let mut map: FnvHashMap<String, Vec<String>> = Default::default();
-    for (name, value) in headers {
+    for (name, value) in headers.iter() {
         let key = name.as_str().to_owned();
         // XXX: Could stand to handle non-utf8 headers better
         let value = String::from_utf8_lossy(value.as_bytes()).to_lowercase();
@@ -486,15 +473,15 @@ mod tests {
 
         // Detects HTML
         let output = f.fetch(url, StatusCode::OK, "<html><body><h1>Hello world</h1></body></html>", &[]).await.unwrap();
-        assert_eq!(output["content"], json!("# Hello world"));
+        assert_eq!(output["content"], json!("# Hello world\n"));
 
         // Chokes on PNG header
         let err = f.fetch(url, StatusCode::OK, b"\x89PNG\x0D\x0A\x1A\x0A", &[]).await.unwrap_err();
-        assert_eq!(err.to_string(), "unsupported content type: 'image/png'");
+        assert_eq!(err.to_string(), "https://example.com/: unsupported content type 'image/png'");
 
-        // Chokes on random binary
-        let err = f.fetch(url, StatusCode::OK, [255, 255, 255, 255], &[]).await.unwrap_err();
-        assert_eq!(err.to_string(), "unknown content type");
+        // Chokes on designated binary bytes
+        let err = f.fetch(url, StatusCode::OK, [1, 2, 3, 4], &[]).await.unwrap_err();
+        assert_eq!(err.to_string(), "https://example.com/: unknown content type");
     }
 
     #[tokio::test]

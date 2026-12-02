@@ -20,6 +20,7 @@ pub mod schema;
 pub mod session;
 pub mod settings;
 pub mod shell;
+pub mod sniff;
 pub mod system_prompt;
 pub mod task;
 pub mod terminal;
