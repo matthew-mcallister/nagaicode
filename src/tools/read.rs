@@ -262,7 +262,7 @@ fn push_line(out: &mut String, line: &str) {
     out.push_str(&line[content.len()..]);
 }
 
-fn display_path(cwd: &Path, path: &Path) -> String {
+pub(crate) fn display_path(cwd: &Path, path: &Path) -> String {
     path.strip_prefix(cwd).unwrap_or(path).display().to_string()
 }
 

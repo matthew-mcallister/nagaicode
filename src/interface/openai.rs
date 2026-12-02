@@ -147,12 +147,15 @@ enum InputItem<'a> {
 enum RequestOutputContent<'a> {
     #[serde(rename = "input_text")]
     Text { text: &'a str },
+    #[serde(rename = "input_image")]
+    Image { image_url: &'a str },
 }
 
 impl<'a> From<&'a ToolOutputContent<'a>> for RequestOutputContent<'a> {
     fn from(content: &'a ToolOutputContent<'a>) -> Self {
         match content {
             ToolOutputContent::Text { text } => Self::Text { text },
+            ToolOutputContent::Image { url } => Self::Image { image_url: url },
         }
     }
 }
@@ -1129,9 +1132,14 @@ mod tests {
                 },
                 ChatMessage::ToolOutput {
                     call_id: "call_1",
-                    output: vec![ToolOutputContent::Text {
-                        text: Cow::Borrowed(r#"{"result":3}"#),
-                    }],
+                    output: vec![
+                        ToolOutputContent::Text {
+                            text: Cow::Borrowed(r#"{"result":3}"#),
+                        },
+                        ToolOutputContent::Image {
+                            url: Cow::Borrowed("data:image/png;base64,AAAA"),
+                        },
+                    ],
                 },
             ],
         };
@@ -1159,6 +1167,10 @@ mod tests {
                         {
                             "type": "input_text",
                             "text": r#"{"result":3}"#,
+                        },
+                        {
+                            "type": "input_image",
+                            "image_url": "data:image/png;base64,AAAA",
                         },
                     ],
                 },

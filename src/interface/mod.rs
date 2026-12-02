@@ -79,6 +79,11 @@ pub enum ToolOutputContent<'a> {
         #[serde(rename = "text")]
         text: Cow<'a, str>,
     },
+    #[serde(rename = "input_image")]
+    Image {
+        #[serde(rename = "image_url")]
+        url: Cow<'a, str>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
