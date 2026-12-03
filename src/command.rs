@@ -1,5 +1,3 @@
-// TODO: Should execute the correct command as long as you type any prefix that
-// uniquely determines that command
 use std::sync::Arc;
 
 use anyhow::anyhow;
@@ -171,28 +169,198 @@ impl<'a> Parser<'a> {
     }
 }
 
+const MAX_NODES: usize = 64; // Can be increased at will
+const MAX_EDGES: usize = MAX_NODES - 1;
+
+// Small bitmask helper
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct U256([u64; 4]);
+
+impl U256 {
+    const EMPTY: U256 = U256([0; 4]);
+
+    const fn get(&self, bit: usize) -> bool { self.0[bit / 64] & (1 << (bit % 64)) != 0 }
+
+    const fn set(&mut self, bit: usize) { self.0[bit / 64] |= 1 << (bit % 64); }
+
+    const fn count_below(&self, bit: usize) -> usize {
+        let mut ones = 0;
+        let mut i = 0;
+        while i < bit / 64 {
+            ones += self.0[i].count_ones() as usize;
+            i += 1;
+        }
+        ones += (self.0[bit / 64] & ((1 << (bit % 64)) - 1)).count_ones() as usize;
+        ones
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Node<T: Copy> {
+    value: Option<T>,
+    unique: bool,
+    edge_offset: u16,
+    mask: U256,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LookupError {
+    Unknown,
+    Ambiguous,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Trie<T: Copy> {
+    nodes: [Node<T>; MAX_NODES],
+    edges: [u16; MAX_EDGES],
+}
+
+impl<T: Copy> Trie<T> {
+    const fn build(entries: &[(&'static str, T)]) -> Self {
+        let mut nodes = [Node {
+            value: None,
+            unique: true,
+            edge_offset: 0,
+            mask: U256::EMPTY,
+        }; MAX_NODES];
+        let mut edges = [0u16; MAX_EDGES];
+        let mut children = [[None; 256]; MAX_NODES];
+        let mut node_count = 1usize;
+
+        // Construct trie
+        let mut i = 0;
+        while i < entries.len() {
+            let (name, value) = entries[i];
+            let bytes = name.as_bytes();
+            let mut node = 0usize;
+            let mut j = 0;
+            while j < bytes.len() {
+                let byte = bytes[j] as usize;
+                node = if let Some(child) = children[node][byte] {
+                    nodes[child as usize].unique = false;
+                    child as usize
+                } else {
+                    assert!(node_count < MAX_NODES, "command trie is out of nodes");
+                    let child = node_count;
+                    node_count += 1;
+                    children[node][byte] = Some(child as u16);
+                    child
+                };
+                j += 1;
+            }
+            assert!(nodes[node].value.is_none(), "duplicate command name");
+            nodes[node].value = Some(value);
+            i += 1;
+        }
+
+        // Construct packed edges
+        let mut edge_count = 0usize;
+        let mut node = 0;
+        while node < node_count {
+            let offset = edge_count;
+            nodes[node].edge_offset = offset as u16;
+            let mut byte = 0usize;
+            while byte < 256 {
+                if let Some(child) = children[node][byte] {
+                    assert!(edge_count < MAX_EDGES, "command trie is out of edges");
+                    nodes[node].mask.set(byte);
+                    edges[edge_count] = child;
+                    edge_count += 1;
+                }
+                byte += 1;
+            }
+            node += 1;
+        }
+
+        Trie { nodes, edges }
+    }
+
+    const fn successor(&self, node: u16, byte: u8) -> Option<u16> {
+        let node = &self.nodes[node as usize];
+        if !node.mask.get(byte as usize) { return None; }
+        let edge = node.edge_offset as usize + node.mask.count_below(byte as usize);
+        Some(self.edges[edge])
+    }
+
+    fn resolve(&self, input: &str) -> Result<&T, LookupError> {
+        let mut node = 0u16;
+        for byte in input.bytes() {
+            node = self.successor(node, byte).ok_or(LookupError::Unknown)?;
+        }
+        if !self.nodes[node as usize].unique {
+            return Err(LookupError::Ambiguous);
+        }
+        // At this point, command is uniquely determined; each node has 1 child
+        while self.nodes[node as usize].value.is_none() {
+            node = self.edges[self.nodes[node as usize].edge_offset as usize];
+        }
+        Ok(self.nodes[node as usize].value.as_ref().unwrap())
+    }
+}
+
+type ParseFn = fn(&[&str]) -> Result<Command, AnyError>;
+
+const USAGE: &str = dedent!("
+    List of commands:
+
+      /provider
+      /model
+      /session
+      /help
+      /quit
+");
+
+static COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[
+    ("provider", parse_provider),
+    ("model", parse_model),
+    ("session", parse_session),
+    ("debug", parse_debug),
+    ("quit", parse_quit),
+    ("help", parse_help),
+]);
+
+static PROVIDER_COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[
+    ("new", parse_provider_new),
+    ("ls", parse_provider_ls),
+    ("rm", parse_provider_rm),
+]);
+
+static MODEL_COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[
+    ("ls", parse_model_ls),
+    ("switch", parse_model_switch),
+]);
+
+static SESSION_COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[
+    ("ls", parse_session_ls),
+    ("new", parse_session_new),
+    ("switch", parse_session_switch),
+    ("rewind", parse_session_rewind),
+    ("restore", parse_session_restore),
+]);
+
+static DEBUG_COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[("query", parse_debug_query)]);
+
+fn lookup(trie: &Trie<ParseFn>, usage: &'static str, input: &str) -> Result<ParseFn, AnyError> {
+    match trie.resolve(input) {
+        Ok(parse) => Ok(*parse),
+        Err(LookupError::Unknown) => Err(unknown_command(usage, input)),
+        Err(LookupError::Ambiguous) => Err(From::from(CliParseError {
+            error: Some(format!("ambiguous command: '{}'", input)),
+            usage,
+        })),
+    }
+}
+
 fn parse_args(args: Vec<String>) -> Result<Command, AnyError> {
     let args_: Vec<&str> = args.iter().map(|s| &s[..]).collect();
 
-    const USAGE: &str = dedent!("
-        List of commands:
-
-          /provider     [/p]
-          /model        [/m]
-          /session      [/s]
-          /help         [/h]
-          /quit         [/q]
-    ");
     let mut parser = Parser::new(USAGE, &args_[..], &[]);
-    match parser.expect()? {
-        "p" | "provider" => parse_provider(parser.args),
-        "m" | "model" => parse_model(parser.args),
-        "s" | "session" => parse_session(parser.args),
-        "debug" => parse_debug(parser.args),
-        "q" | "quit" => parse_quit(parser.args),
-        "h" | "help" => Err(show_usage(USAGE)),
-        command => Err(unknown_command(USAGE, command)),
-    }
+    let parse = lookup(&COMMANDS, USAGE, parser.expect()?)?;
+    parse(parser.args)
+}
+
+fn parse_help(_args: &[&str]) -> Result<Command, AnyError> {
+    Err(show_usage(USAGE))
 }
 
 fn parse_quit(args: &[&str]) -> Result<Command, AnyError> {
@@ -215,12 +383,8 @@ fn parse_provider(args: &[&str]) -> Result<Command, AnyError> {
           /provider rm
     ");
     let mut parser = Parser::new(USAGE, args, &[]);
-    match parser.expect()? {
-        "new" => parse_provider_new(parser.args),
-        "ls" => parse_provider_ls(parser.args),
-        "rm" => parse_provider_rm(parser.args),
-        command => Err(unknown_command(USAGE, command)),
-    }
+    let parse = lookup(&PROVIDER_COMMANDS, USAGE, parser.expect()?)?;
+    parse(parser.args)
 }
 
 fn parse_provider_ls(args: &[&str]) -> Result<Command, AnyError> {
@@ -294,11 +458,8 @@ fn parse_model(args: &[&str]) -> Result<Command, AnyError> {
           /model switch
     ");
     let mut parser = Parser::new(USAGE, args, &[]);
-    match parser.expect()? {
-        "ls" => parse_model_ls(parser.args),
-        "switch" => parse_model_switch(parser.args),
-        command => Err(unknown_command(USAGE, command)),
-    }
+    let parse = lookup(&MODEL_COMMANDS, USAGE, parser.expect()?)?;
+    parse(parser.args)
 }
 
 fn parse_model_ls(args: &[&str]) -> Result<Command, AnyError> {
@@ -329,9 +490,6 @@ fn parse_model_switch(args: &[&str]) -> Result<Command, AnyError> {
 }
 
 fn parse_session(args: &[&str]) -> Result<Command, AnyError> {
-    if args.is_empty() {
-        return Ok(Command::Session(SessionCommand::Ls));
-    }
     const USAGE: &str = dedent!("
         Usage:
 
@@ -341,35 +499,69 @@ fn parse_session(args: &[&str]) -> Result<Command, AnyError> {
           /session rewind
           /session restore
     ");
-    let mut parser = Parser::new(USAGE, &args, &[]);
-    match parser.expect()? {
-        "ls" => {
-            parser.expect_empty()?;
-            Ok(Command::Session(SessionCommand::Ls))
-        }
-        "new" => {
-            parser.expect_empty()?;
-            Ok(Command::Session(SessionCommand::New))
-        }
-        "switch" => {
-            let arg = parser.expect()?;
-            parser.expect_empty()?;
-            let id: i32 = arg.parse().map_err(|_| CliParseError {
-                error: Some(format!("Invalid session id: '{arg}'")),
-                usage: USAGE,
-            })?;
-            Ok(Command::Session(SessionCommand::Switch(id)))
-        }
-        "rewind" => {
-            parser.expect_empty()?;
-            Ok(Command::Session(SessionCommand::Rewind))
-        }
-        "restore" => {
-            parser.expect_empty()?;
-            Ok(Command::Session(SessionCommand::Restore))
-        }
-        command => Err(unknown_command(USAGE, command)),
-    }
+    let mut parser = Parser::new(USAGE, args, &[]);
+    let parse = lookup(&SESSION_COMMANDS, USAGE, parser.expect()?)?;
+    parse(parser.args)
+}
+
+fn parse_session_ls(args: &[&str]) -> Result<Command, AnyError> {
+    const USAGE: &str = dedent!("
+        Usage:
+
+          /session ls
+    ");
+    let mut parser = Parser::new(USAGE, args, &[]);
+    parser.expect_empty()?;
+    Ok(Command::Session(SessionCommand::Ls))
+}
+
+fn parse_session_new(args: &[&str]) -> Result<Command, AnyError> {
+    const USAGE: &str = dedent!("
+        Usage:
+
+          /session new
+    ");
+    let mut parser = Parser::new(USAGE, args, &[]);
+    parser.expect_empty()?;
+    Ok(Command::Session(SessionCommand::New))
+}
+
+fn parse_session_switch(args: &[&str]) -> Result<Command, AnyError> {
+    const USAGE: &str = dedent!("
+        Usage:
+
+          /session switch <id>
+    ");
+    let mut parser = Parser::new(USAGE, args, &[]);
+    let arg = parser.expect()?;
+    parser.expect_empty()?;
+    let id: i32 = arg.parse().map_err(|_| CliParseError {
+        error: Some(format!("Invalid session id: '{arg}'")),
+        usage: USAGE,
+    })?;
+    Ok(Command::Session(SessionCommand::Switch(id)))
+}
+
+fn parse_session_rewind(args: &[&str]) -> Result<Command, AnyError> {
+    const USAGE: &str = dedent!("
+        Usage:
+
+          /session rewind
+    ");
+    let mut parser = Parser::new(USAGE, args, &[]);
+    parser.expect_empty()?;
+    Ok(Command::Session(SessionCommand::Rewind))
+}
+
+fn parse_session_restore(args: &[&str]) -> Result<Command, AnyError> {
+    const USAGE: &str = dedent!("
+        Usage:
+
+          /session restore
+    ");
+    let mut parser = Parser::new(USAGE, args, &[]);
+    parser.expect_empty()?;
+    Ok(Command::Session(SessionCommand::Restore))
 }
 
 fn parse_debug(args: &[&str]) -> Result<Command, AnyError> {
@@ -379,10 +571,8 @@ fn parse_debug(args: &[&str]) -> Result<Command, AnyError> {
           /debug query '<query>'
     ");
     let mut parser = Parser::new(USAGE, args, &[]);
-    match parser.expect()? {
-        "query" => parse_debug_query(parser.args),
-        command => Err(unknown_command(USAGE, command)),
-    }
+    let parse = lookup(&DEBUG_COMMANDS, USAGE, parser.expect()?)?;
+    parse(parser.args)
 }
 
 fn parse_debug_query(args: &[&str]) -> Result<Command, AnyError> {
@@ -583,7 +773,7 @@ mod tests {
 
     #[test]
     fn test_help() {
-        let expected = "List of commands:\n\n  /provider     [/p]\n  /model        [/m]\n  /session      [/s]\n  /help         [/h]\n  /quit         [/q]";
+        let expected = "List of commands:\n\n  /provider\n  /model\n  /session\n  /help\n  /quit";
         let result = parse_args(vec!["help".into()]).unwrap_err().to_string();
         assert_eq!(result, expected);
     }
@@ -623,6 +813,15 @@ mod tests {
         let cmd = parse_args(shellwords::split("m ls").unwrap()).unwrap();
         assert_eq!(cmd, Command::Model(ModelCommand::Ls));
 
+        let cmd = parse_args(shellwords::split("model sw openai gpt-4").unwrap()).unwrap();
+        assert_eq!(
+            cmd,
+            Command::Model(ModelCommand::Switch {
+                provider: "openai".into(),
+                model: "gpt-4".into(),
+            })
+        );
+
         let extra = parse_args(shellwords::split("model ls extra").unwrap());
         assert!(extra.is_err(), "expected error, got {:?}", extra.unwrap());
 
@@ -644,11 +843,11 @@ mod tests {
 
     #[test]
     fn test_session() {
-        let cmd = parse_args(vec!["session".into()]).expect("parse bare failed");
-        assert_eq!(cmd, Command::Session(SessionCommand::Ls));
+        let bare = parse_args(vec!["session".into()]);
+        assert!(bare.is_err(), "expected error, got {:?}", bare.unwrap());
 
-        let cmd = parse_args(vec!["s".into()]).expect("parse alias failed");
-        assert_eq!(cmd, Command::Session(SessionCommand::Ls));
+        let alias = parse_args(vec!["s".into()]);
+        assert!(alias.is_err(), "expected error, got {:?}", alias.unwrap());
 
         let cmd = parse_args(vec!["s".into(), "ls".into()]).expect("parse ls failed");
         assert_eq!(cmd, Command::Session(SessionCommand::Ls));
@@ -668,6 +867,12 @@ mod tests {
 
         let missing = parse_args(vec!["s".into(), "switch".into()]);
         assert!(missing.is_err(), "expected error, got {:?}", missing.unwrap());
+
+        let ambiguous = parse_args(vec!["session".into(), "r".into()]);
+        assert!(ambiguous.is_err(), "expected error, got {:?}", ambiguous.unwrap());
+
+        let ambiguous = parse_args(vec!["session".into(), "re".into()]);
+        assert!(ambiguous.is_err(), "expected error, got {:?}", ambiguous.unwrap());
 
         let extra = parse_args(vec!["s".into(), "switch".into(), "3".into(), "4".into()]);
         assert!(extra.is_err(), "expected error, got {:?}", extra.unwrap());

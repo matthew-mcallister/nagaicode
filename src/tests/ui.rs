@@ -593,7 +593,7 @@ async fn test_app_session_ls() {
         "this session name is definitely longer than thirty columns",
     )
     .unwrap();
-    app.process_command("/s").await.unwrap();
+    app.process_command("/s ls").await.unwrap();
     let expected = format!(
         "     1  {:<30}  {}\n     2  {}  {}\n",
         "first",
