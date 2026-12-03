@@ -87,6 +87,7 @@ fn render_unstructured(content: &[UnstructuredContent]) -> AnyResult<InterfaceTo
             UnstructuredContent::Text { text } => {
                 output.push(InterfaceToolOutputContent::Text { text: Cow::Owned(text.clone()) });
             }
+            // TODO: We support images now
             UnstructuredContent::Image => warn!("unsupported MCP content type: image"),
             UnstructuredContent::Audio => warn!("unsupported MCP content type: audio"),
             UnstructuredContent::ResourceLink => warn!("unsupported MCP content type: resource_link"),

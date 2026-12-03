@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use anyhow::anyhow;
 use futures::future::BoxFuture;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::AnyResult;
@@ -9,12 +10,24 @@ use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
 use crate::shell;
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer, decode_args, encode_output};
 use crate::ui::markdown::ResumePoint;
 use crate::ui::render_item::RenderItem;
 use crate::ui::style::{Style, Theme};
 use crate::ui::styled_string::StyledString;
 use crate::ui::text::{Row, SPACES, ellipsize, wrap_line_naive};
+
+#[derive(Debug, Deserialize)]
+struct ShArgs {
+    command: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct ShOutput {
+    stdout: String,
+    stderr: String,
+    return_code: i32,
+}
 
 /// Runs shell commands on the host system.
 #[derive(Debug)]
@@ -80,24 +93,17 @@ impl Tool for ShTool {
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
         Box::pin(async move {
-            let input = info.input;
-            let cmd = input
-                .get("command")
-                .and_then(Value::as_str)
-                .ok_or_else(|| anyhow!("invalid arguments for 'sh': expected {{\"command\": \"...\"}}"))?;
-            let output = shell::command(cmd)
+            let args: ShArgs = decode_args(self.name(), info.input)?;
+            let output = shell::command(&args.command)
                 .current_dir(info.cwd)
                 .output()
                 .await
                 .map_err(|e| anyhow!("failed to run '{}': {e}", shell::program()))?;
-            let return_code = output.status.code().unwrap_or(-1);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            Ok(json!({
-                "stdout": stdout,
-                "stderr": stderr,
-                "return_code": return_code,
-            }))
+            Ok(encode_output(&ShOutput {
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                return_code: output.status.code().unwrap_or(-1),
+            })?)
         })
     }
 }
@@ -123,27 +129,30 @@ impl ToolRenderer for ShRenderer {
     }
 
     fn render_to_ui(&self, info: &ToolRenderInfo) -> AnyResult<Box<dyn RenderItem>> {
-        Ok(Box::new(ShRenderItem::from_output(info.args, info.output)?))
+        let args: ShArgs = info.parse_args()?;
+        let output: ShOutput = info.parse_output()?;
+        Ok(Box::new(ShRenderItem {
+            cmd_line: args.command,
+            stdout: output.stdout,
+            stderr: output.stderr,
+        }))
     }
 
     fn render_to_model(&self, info: &ToolRenderInfo) -> AnyResult<InterfaceToolOutput> {
-        let output = info.output;
-        let stdout = output.get("stdout").and_then(Value::as_str).unwrap_or("");
-        let stderr = output.get("stderr").and_then(Value::as_str).unwrap_or("");
-        let return_code = output.get("return_code").and_then(Value::as_i64).unwrap_or(-1);
+        let output: ShOutput = info.parse_output()?;
         let mut contents = Vec::new();
-        if !stdout.is_empty() {
+        if !output.stdout.is_empty() {
             contents.push(ToolOutputContent::Text {
-                text: Cow::Owned(format!("stdout:\n{stdout}")),
+                text: Cow::Owned(format!("stdout:\n{}", output.stdout)),
             });
         }
-        if !stderr.is_empty() {
+        if !output.stderr.is_empty() {
             contents.push(ToolOutputContent::Text {
-                text: Cow::Owned(format!("stderr:\n{stderr}")),
+                text: Cow::Owned(format!("stderr:\n{}", output.stderr)),
             });
         }
         contents.push(ToolOutputContent::Text {
-            text: Cow::Owned(format!("return code: {return_code}")),
+            text: Cow::Owned(format!("return code: {}", output.return_code)),
         });
         Ok(InterfaceToolOutput { content: contents })
     }
@@ -155,27 +164,6 @@ pub struct ShRenderItem {
     cmd_line: String,
     stdout: String,
     stderr: String,
-}
-
-impl ShRenderItem {
-    fn from_output(input: &Value, output: &Value) -> AnyResult<Self> {
-        let cmd_line = input
-            .get("command")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("invalid tool input"))?
-            .to_owned();
-        let stdout = output
-            .get("stdout")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("invalid tool output"))?
-            .to_owned();
-        let stderr = output
-            .get("stderr")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("invalid tool output"))?
-            .to_owned();
-        Ok(Self { cmd_line, stdout, stderr })
-    }
 }
 
 impl DataQuery for ShRenderItem {

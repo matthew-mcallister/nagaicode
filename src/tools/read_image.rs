@@ -6,6 +6,7 @@ use anyhow::{anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures::future::BoxFuture;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::AnyResult;
@@ -13,7 +14,7 @@ use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
 use crate::tools::read::display_path;
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer, decode_args, encode_output};
 use crate::ui::render_item::{RenderItem, SystemRenderItem};
 
 const MAX_IMAGE_MB: u64 = 20;
@@ -24,6 +25,16 @@ const SUPPORTED_MIME_TYPES: &[&str] = &[
     "image/jpeg",
     "image/webp",
 ];
+
+#[derive(Debug, Deserialize)]
+struct ReadImageArgs {
+    filepath: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct ReadImageOutput {
+    url: String,
+}
 
 /// Reads an image file and passes it to the model.
 #[derive(Debug)]
@@ -83,12 +94,8 @@ impl Tool for ReadImageTool {
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
         Box::pin(async move {
-            let filepath = info
-                .input
-                .get("filepath")
-                .and_then(Value::as_str)
-                .ok_or_else(|| anyhow!("arguments don't match schema"))?;
-            let path = info.cwd.join(filepath);
+            let args: ReadImageArgs = decode_args(self.name(), info.input)?;
+            let path = info.cwd.join(&args.filepath);
 
             let len = fs::metadata(&path)?.len();
             if len > MAX_IMAGE_BYTES {
@@ -101,16 +108,16 @@ impl Tool for ReadImageTool {
 
             let content = fs::read(&path)?;
             let ty = infer::get(&content)
-                .ok_or_else(|| anyhow!("not an image: '{filepath}'"))?;
+                .ok_or_else(|| anyhow!("not an image: '{}'", args.filepath))?;
             let mime = ty.mime_type();
             if !SUPPORTED_MIME_TYPES.contains(&mime) {
-                bail!("unsupported image type '{}': '{filepath}'", mime);
+                bail!("unsupported image type '{}': '{}'", mime, args.filepath);
             }
             let data = STANDARD.encode(&content);
 
-            Ok(json!({
-                "url": format!("data:{mime};base64,{data}"),
-            }))
+            Ok(encode_output(&ReadImageOutput {
+                url: format!("data:{mime};base64,{data}"),
+            })?)
         })
     }
 }
@@ -136,24 +143,16 @@ impl ToolRenderer for ReadImageRenderer {
     }
 
     fn render_to_ui(&self, info: &ToolRenderInfo) -> AnyResult<Box<dyn RenderItem>> {
-        let filepath = info
-            .args
-            .get("filepath")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("invalid tool input"))?;
-        let path = display_path(info.cwd, Path::new(filepath));
+        let args: ReadImageArgs = info.parse_args()?;
+        let path = display_path(info.cwd, Path::new(&args.filepath));
         Ok(Box::new(SystemRenderItem::new(format!("Read image '{path}'"))))
     }
 
     fn render_to_model(&self, info: &ToolRenderInfo) -> AnyResult<InterfaceToolOutput> {
-        let url = info
-            .output
-            .get("url")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("invalid tool output"))?;
+        let output: ReadImageOutput = info.parse_output()?;
         Ok(InterfaceToolOutput {
             content: vec![ToolOutputContent::Image {
-                url: Cow::Owned(url.to_owned()),
+                url: Cow::Owned(output.url),
             }],
         })
     }

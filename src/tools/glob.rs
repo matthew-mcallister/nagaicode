@@ -5,14 +5,45 @@ use anyhow::anyhow;
 use futures::future::BoxFuture;
 use nglob::walker::tokio::glob;
 use nglob::{GlobConfig, Pattern};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer, decode_args, encode_output};
 use crate::ui::render_item::{SystemRenderItem, RenderItem};
+
+#[derive(Debug, Deserialize)]
+struct GlobArgs {
+    pattern: String,
+    #[serde(rename = "match")]
+    match_type: GlobMatch,
+    max_results: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum GlobMatch {
+    Files,
+    Directories,
+    All,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum GlobResult {
+    Path(String),
+    Error(String),
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct GlobOutput {
+    results: Vec<GlobResult>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    truncated: bool,
+}
 
 /// Searches for files and directories using glob patterns.
 #[derive(Debug)]
@@ -78,37 +109,24 @@ impl Tool for GlobTool {
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
         Box::pin(async move {
-            let input = info.input;
-            let invalid = || anyhow!("arguments don't match schema");
-            let pattern = input
-                .get("pattern")
-                .and_then(Value::as_str)
-                .ok_or_else(invalid)?;
-            let match_type = input
-                .get("match")
-                .and_then(Value::as_str)
-                .ok_or_else(invalid)?;
-            let max_results = input
-                .get("max_results")
-                .and_then(Value::as_u64)
-                .ok_or_else(invalid)?;
+            let args: GlobArgs = decode_args(self.name(), info.input)?;
 
-            let config = match match_type {
-                "files" => GlobConfig::new()
+            let config = match args.match_type {
+                GlobMatch::Files => GlobConfig::new()
                     .with_match_files(true)
                     .with_match_directories(false)
                     .with_match_other(true),
-                "directories" => GlobConfig::new()
+                GlobMatch::Directories => GlobConfig::new()
                     .with_match_files(false)
                     .with_match_directories(true)
                     .with_match_other(false),
-                "all" => GlobConfig::new()
+                GlobMatch::All => GlobConfig::new()
                     .with_match_files(true)
                     .with_match_directories(true)
                     .with_match_other(true),
-                _ => return Err(invalid()),
             };
 
+            let pattern = &args.pattern;
             let rooted = if Path::new(pattern).is_absolute() {
                 pattern.to_owned()
             } else {
@@ -132,20 +150,16 @@ impl Tool for GlobTool {
                         if path.is_empty() {
                             continue;
                         }
-                        results.push(json!({ "path": path }));
+                        results.push(GlobResult::Path(path));
                     }
-                    Err(e) => results.push(json!({ "error": e.to_string() })),
+                    Err(e) => results.push(GlobResult::Error(e.to_string())),
                 }
             }
 
-            let truncated = results.len() > max_results as usize;
-            results.truncate(max_results as usize);
+            let truncated = results.len() > args.max_results as usize;
+            results.truncate(args.max_results as usize);
 
-            let mut output = json!({ "results": results });
-            if truncated {
-                output["truncated"] = json!(true);
-            }
-            Ok(output)
+            Ok(encode_output(&GlobOutput { results, truncated })?)
         })
     }
 }
@@ -171,18 +185,14 @@ impl ToolRenderer for GlobRenderer {
     }
 
     fn render_to_ui(&self, info: &ToolRenderInfo) -> AnyResult<Box<dyn RenderItem>> {
-        let pattern = info.args
-            .get("pattern")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("invalid tool input"))?;
-        let results = info.output
-            .get("results")
-            .and_then(Value::as_array)
-            .ok_or_else(|| anyhow!("invalid tool input"))?;
+        let args: GlobArgs = info.parse_args()?;
+        let output: GlobOutput = info.parse_output()?;
+        let num_results = output.results.len();
         Ok(Box::new(SystemRenderItem::new(format!(
-            "Glob {pattern} ({} result{})",
-            results.len(),
-            if results.len() == 1 { "" } else { "s" },
+            "Glob {} ({} result{})",
+            args.pattern,
+            num_results,
+            if num_results == 1 { "" } else { "s" },
         ))))
     }
 
@@ -198,23 +208,17 @@ impl ToolRenderer for GlobRenderer {
     // truncated at 7 results
     // ```
     fn render_to_model(&self, info: &ToolRenderInfo) -> AnyResult<InterfaceToolOutput> {
-        let input = info.args;
-        let output = info.output;
-        let results = output
-            .get("results")
-            .and_then(Value::as_array)
-            .ok_or_else(|| anyhow!("invalid tool output"))?;
-        let mut lines = Vec::with_capacity(results.len() + 1);
-        for entry in results {
-            if let Some(path) = entry.get("path").and_then(Value::as_str) {
-                lines.push(path.to_owned());
-            } else if let Some(error) = entry.get("error").and_then(Value::as_str) {
-                lines.push(format!("error: {error}"));
+        let args: GlobArgs = info.parse_args()?;
+        let output: GlobOutput = info.parse_output()?;
+        let mut lines = Vec::with_capacity(output.results.len() + 1);
+        for entry in &output.results {
+            match entry {
+                GlobResult::Path(path) => lines.push(path.clone()),
+                GlobResult::Error(error) => lines.push(format!("error: {error}")),
             }
         }
-        if output.get("truncated").and_then(Value::as_bool).unwrap_or(false) {
-            let max_results = input.get("max_results").and_then(Value::as_u64).unwrap_or(0);
-            lines.push(format!("truncated at {max_results} results"));
+        if output.truncated {
+            lines.push(format!("truncated at {} results", args.max_results));
         }
         Ok(InterfaceToolOutput {
             content: vec![ToolOutputContent::Text { text: Cow::Owned(lines.join("\n")) }],

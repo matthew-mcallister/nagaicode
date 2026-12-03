@@ -3,19 +3,35 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-use anyhow::anyhow;
+use anyhow::{anyhow, bail};
 use futures::future::BoxFuture;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
-use crate::ui::render_item::{ErrorRenderItem, SystemRenderItem, RenderItem};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer, decode_args, encode_output};
+use crate::ui::render_item::{SystemRenderItem, RenderItem};
 
 const MAX_LINE_BYTES: usize = 2000;
 const TRUNCATION_SUFFIX: &str = "... (truncated at 2000 bytes)";
+
+#[derive(Debug, Deserialize)]
+struct ReadArgs {
+    filepath: String,
+    start_line: i64,
+    max_lines: i64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct ReadOutput {
+    content: String,
+    num_lines: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_line: Option<i64>,
+}
 
 /// Reads lines from a UTF-8 text file.
 #[derive(Debug)]
@@ -78,42 +94,23 @@ impl Tool for ReadTool {
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
         Box::pin(async move {
-            let input = info.input;
-            let invalid = || anyhow!("arguments don't match schema");
-            let filepath = input
-                .get("filepath")
-                .and_then(Value::as_str)
-                .ok_or_else(invalid)?;
-            let start_line = input
-                .get("start_line")
-                .and_then(Value::as_i64)
-                .ok_or_else(invalid)?;
-            let max_lines = input
-                .get("max_lines")
-                .and_then(Value::as_i64)
-                .ok_or_else(invalid)?;
-            if max_lines < 1 {
-                return Err(invalid());
+            let args: ReadArgs = decode_args(self.name(), info.input)?;
+            if args.max_lines < 1 {
+                bail!("max_lines must be at least 1");
             }
 
-            let path = info.cwd.join(filepath);
+            let path = info.cwd.join(&args.filepath);
             let file = File::open(&path)?;
             let reader = BufReader::new(file);
 
             let (content, num_lines, next_line) =
-                paginate(read_lines(reader), start_line, max_lines)?;
+                paginate(read_lines(reader), args.start_line, args.max_lines)?;
 
-            let mut output = json!({
-                "content": content,
-                "num_lines": num_lines,
-            });
-
-            // Check for EOF
-            if let Some(next_line) = next_line {
-                output["next_line"] = json!(next_line);
-            }
-
-            Ok(output)
+            Ok(encode_output(&ReadOutput {
+                content,
+                num_lines,
+                next_line,
+            })?)
         })
     }
 }
@@ -139,21 +136,11 @@ impl ToolRenderer for ReadRenderer {
     }
 
     fn render_to_ui(&self, info: &ToolRenderInfo) -> AnyResult<Box<dyn RenderItem>> {
-        let input = info.args;
-        let output = info.output;
-        if let Some(error) = output.get("error").and_then(Value::as_str) {
-            return Ok(Box::new(ErrorRenderItem::new(error.to_owned())));
-        }
-        let filepath = input
-            .get("filepath")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("invalid tool input"))?;
-        let num_lines = output
-            .get("num_lines")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| anyhow!("invalid tool output"))?;
-        let path = display_path(info.cwd, Path::new(filepath));
-        let start_line = input.get("start_line").and_then(Value::as_i64).unwrap_or(1);
+        let args: ReadArgs = info.parse_args()?;
+        let output: ReadOutput = info.parse_output()?;
+        let path = display_path(info.cwd, Path::new(&args.filepath));
+        let start_line = args.start_line;
+        let num_lines = output.num_lines;
         let message = if start_line <= 1 {
             format!("Read {path} ({num_lines} lines)")
         } else {
@@ -163,23 +150,9 @@ impl ToolRenderer for ReadRenderer {
     }
 
     fn render_to_model(&self, info: &ToolRenderInfo) -> AnyResult<InterfaceToolOutput> {
-        let output = info.output;
-        if let Some(error) = output.get("error").and_then(Value::as_str) {
-            return Ok(InterfaceToolOutput {
-                content: vec![ToolOutputContent::Text {
-                    text: Cow::Owned(format!("error: {error}")),
-                }],
-            });
-        }
-        let content = output
-            .get("content")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("invalid tool output"))?;
-        let num_lines = output
-            .get("num_lines")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| anyhow!("invalid tool output"))?;
-        let next_line = match output.get("next_line").and_then(Value::as_i64) {
+        let output: ReadOutput = info.parse_output()?;
+        let num_lines = output.num_lines;
+        let next_line = match output.next_line {
             Some(next_line) => format!("next line: {next_line}"),
             None => "reached end of file".to_owned(),
         };
@@ -189,7 +162,7 @@ impl ToolRenderer for ReadRenderer {
                     text: Cow::Owned(format!("read {num_lines} lines\n{next_line}")),
                 },
                 ToolOutputContent::Text {
-                    text: Cow::Owned(content.to_owned()),
+                    text: Cow::Owned(output.content),
                 },
             ],
         })
@@ -276,7 +249,7 @@ mod tests {
     use crate::query::QueryError;
     use crate::tools::write::WriteTool;
     use crate::ui::canvas::render_canvas;
-    use crate::ui::render_item::{render_error, render_help};
+    use crate::ui::render_item::render_help;
     use crate::ui::style::THEME_DARK;
 
     fn write(dir: &Cwd, name: &str, contents: impl AsRef<[u8]>) -> String {
@@ -497,14 +470,6 @@ mod tests {
             render_canvas(&mut render_help(theme, 20, "Read /elsewhere/b.txt (start=3, 3 lines)")[..])
         );
 
-        // Errors render as error messages.
-        let error_output = json!({ "error": "no such file" });
-        let item = renderer.render_to_ui(&info(&dir, &input, &error_output)).unwrap();
-        assert_eq!(item.query("/type").unwrap(), json!("error"));
-        let (mut lines, _) = item.render(theme, 20, Default::default());
-        let mut expected = render_error(theme, 20, "no such file");
-        assert_eq!(render_canvas(&mut lines[..]), render_canvas(&mut expected[..]));
-
         // Incomplete input or output is rejected.
         assert!(renderer.render_to_ui(&info(&dir, &json!({}), &output)).is_err());
         assert!(renderer.render_to_ui(&info(&dir, &input, &json!({}))).is_err());
@@ -537,15 +502,6 @@ mod tests {
                 ToolOutputContent::Text { text: Cow::Owned("read 2 lines\nreached end of file".into()) },
                 ToolOutputContent::Text { text: Cow::Owned("".into()) },
             ]
-        );
-
-        // Errors render as a single text item.
-        let result = renderer
-            .render_to_model(&info(&dir, &input, &json!({ "error": "no such file" })))
-            .unwrap();
-        assert_eq!(
-            result.content,
-            vec![ToolOutputContent::Text { text: Cow::Owned("error: no such file".into()) }]
         );
 
         assert!(renderer.render_to_model(&info(&dir, &input, &json!({}))).is_err());

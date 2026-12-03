@@ -3,13 +3,14 @@ use std::borrow::Cow;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-use anyhow::anyhow;
+use anyhow::{anyhow, bail};
 use fnv::FnvHashMap;
 use futures::future::BoxFuture;
 use futures::{Stream, StreamExt};
 use mime::Mime;
 use reqwest::header::{ACCEPT_ENCODING, HeaderMap, HeaderValue};
 use reqwest::{Method, Request, Url};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::{AnyError, AnyResult};
@@ -18,12 +19,32 @@ use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
 use crate::request::{Client, DefaultClient, Response as ResponseTrait};
 use crate::sniff::{guess_encoding, guess_mime, mime_is_html, mime_is_text};
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer, decode_args, encode_output};
 use crate::tools::read::paginate;
 use crate::ui::render_item::{ErrorRenderItem, SystemRenderItem, RenderItem};
 
 const TIMEOUT_SECS: u64 = 120;
 const MAX_CONTENT_LENGTH: u64 = 1_000_000;
+
+#[derive(Debug, Deserialize)]
+struct WebFetchArgs {
+    url: String,
+    start_line: i64,
+    max_lines: i64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct WebFetchOutput {
+    url: String,
+    version: String,
+    status: u16,
+    headers: Value,
+    response_time: f64,
+    content: String,
+    num_lines: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_line: Option<i64>,
+}
 
 /// Fetches text documents from the web, including HTML.
 /// 
@@ -63,7 +84,7 @@ impl WebFetchTool {
         url: &Url,
         start_line: i64,
         max_lines: i64,
-    ) -> AnyResult<Value> {
+    ) -> AnyResult<WebFetchOutput> {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(anyhow!("unsupported URL scheme '{}'", url.scheme()));
         }
@@ -111,19 +132,16 @@ impl WebFetchTool {
 
         let (content, num_lines, next_line) =
             paginate(body.split_inclusive('\n').map(Ok), start_line, max_lines)?;
-        let mut output = json!({
-            "url": url.as_str(),
-            "version": version,
-            "status": status.as_u16(),
-            "headers": headers,
-            "response_time": response_time,
-            "content": content,
-            "num_lines": num_lines,
-        });
-        if let Some(next_line) = next_line {
-            output["next_line"] = json!(next_line);
-        }
-        Ok(output)
+        Ok(WebFetchOutput {
+            url: url.as_str().to_owned(),
+            version,
+            status: status.as_u16(),
+            headers,
+            response_time,
+            content,
+            num_lines,
+            next_line,
+        })
     }
 }
 
@@ -165,30 +183,18 @@ impl Tool for WebFetchTool {
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
         Box::pin(async move { 
-            let input = info.input;
-            let invalid = || anyhow!("arguments don't match schema");
-            let url = input
-                .get("url")
-                .and_then(Value::as_str)
-                .ok_or_else(invalid)?;
-            let start_line = input
-                .get("start_line")
-                .and_then(Value::as_i64)
-                .ok_or_else(invalid)?;
-            let max_lines = input
-                .get("max_lines")
-                .and_then(Value::as_i64)
-                .ok_or_else(invalid)?;
-            if max_lines < 1 {
-                return Err(invalid());
+            let args: WebFetchArgs = decode_args(self.name(), info.input)?;
+            if args.max_lines < 1 {
+                bail!("max_lines must be at least 1");
             }
-            let url = Url::parse(url).map_err(|e| anyhow!("invalid url: {e}"))?;
-            self.do_fetch(
+            let url = Url::parse(&args.url).map_err(|e| anyhow!("invalid url: {e}"))?;
+            let output = self.do_fetch(
                 info.client,
                 &url,
-                start_line,
-                max_lines,
-            ).await.map_err(|e| anyhow!("{url}: {e}"))
+                args.start_line,
+                args.max_lines,
+            ).await.map_err(|e| anyhow!("{url}: {e}"))?;
+            Ok(encode_output(&output)?)
         })
     }
 }
@@ -214,51 +220,30 @@ impl ToolRenderer for WebFetchRenderer {
     }
 
     fn render_to_ui(&self, info: &ToolRenderInfo) -> AnyResult<Box<dyn RenderItem>> {
-        let input = info.args;
-        let url = input
-            .get("url")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("invalid tool input"))?;
-        let status = info
-            .output
-            .get("status")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| anyhow!("invalid tool output"))?;
-        if status >= 400 {
+        let output: WebFetchOutput = info.parse_output()?;
+        if output.status >= 400 {
             return Ok(Box::new(ErrorRenderItem::new(format!(
-                "Failed to fetch {url} (HTTP {status})"
+                "Failed to fetch {} (HTTP {})", output.url, output.status
             ))));
         }
-        let message = match get_content_length(info.output) {
-            Some(length) => format!("Fetched {url} ({})", format_content_length(length)),
-            None => format!("Fetched {url}"),
+        let message = match get_content_length(&output) {
+            Some(length) => format!("Fetched {} ({})", output.url, format_content_length(length)),
+            None => format!("Fetched {}", output.url),
         };
         Ok(Box::new(SystemRenderItem::new(message)))
     }
 
     fn render_to_model(&self, info: &ToolRenderInfo) -> AnyResult<InterfaceToolOutput> {
-        let output = info.output;
-        let status = output
-            .get("status")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| anyhow!("invalid tool output"))?;
-        let content = output
-            .get("content")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("invalid tool output"))?;
-        let num_lines = output
-            .get("num_lines")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| anyhow!("invalid tool output"))?;
-        let mut meta = format!("status {status}");
-        if let Some(length) = get_content_length(output) {
+        let output: WebFetchOutput = info.parse_output()?;
+        let mut meta = format!("status {}", output.status);
+        if let Some(length) = get_content_length(&output) {
             meta.push_str(&format!("\nfetched {}", format_content_length(length)));
         }
-        if let Some(content_type) = get_header(output, "content-type") {
+        if let Some(content_type) = get_header(&output, "content-type") {
             meta.push_str(&format!("\nfile type: {content_type}"));
         }
-        meta.push_str(&format!("\nread {num_lines} lines"));
-        match output.get("next_line").and_then(Value::as_i64) {
+        meta.push_str(&format!("\nread {} lines", output.num_lines));
+        match output.next_line {
             Some(next_line) => meta.push_str(&format!("\nnext line: {next_line}")),
             None => meta.push_str("\nreached end of document"),
         }
@@ -268,15 +253,15 @@ impl ToolRenderer for WebFetchRenderer {
                     text: Cow::Owned(meta),
                 },
                 ToolOutputContent::Text {
-                    text: Cow::Owned(content.to_owned()),
+                    text: Cow::Owned(output.content),
                 },
             ],
         })
     }
 }
 
-fn get_header<'a>(output: &'a Value, name: &str) -> Option<&'a str> {
-    header_value(output.get("headers")?, name)
+fn get_header<'a>(output: &'a WebFetchOutput, name: &str) -> Option<&'a str> {
+    header_value(&output.headers, name)
 }
 
 fn header_value<'a>(headers: &'a Value, name: &str) -> Option<&'a str> {
@@ -287,8 +272,8 @@ fn header_value<'a>(headers: &'a Value, name: &str) -> Option<&'a str> {
     }
 }
 
-fn get_content_length(output: &Value) -> Option<u64> {
-    content_length(output.get("headers")?)
+fn get_content_length(output: &WebFetchOutput) -> Option<u64> {
+    content_length(&output.headers)
 }
 
 fn content_length(headers: &Value) -> Option<u64> {

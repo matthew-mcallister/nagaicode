@@ -1,12 +1,13 @@
-// TODO: Switch all tools to Serde-based input and output coding
-
 use std::borrow::Cow;
 use std::path::Path;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
+use anyhow::anyhow;
 use fnv::FnvHashMap;
 use log::{trace, warn};
 use futures::future::BoxFuture;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::error::AnyResult;
@@ -132,6 +133,30 @@ pub struct ToolCallInfo<'a> {
     pub client: &'a DefaultClient,
     pub tool_name: &'a str,
     pub input: &'a Value,
+}
+
+/// Decodes a tool's typed arguments. Extra fields are ignored.
+pub fn decode_args<T: DeserializeOwned>(tool_name: &str, args: &Value) -> AnyResult<T> {
+    T::deserialize(args)
+        .map_err(|e| anyhow!("invalid arguments for '{tool_name}': {e}"))
+}
+
+/// Encodes a tool's typed output for storage.
+pub fn encode_output<T: Serialize>(output: &T) -> AnyResult<Value> {
+    Ok(serde_json::to_value(output)?)
+}
+
+impl<'a> ToolRenderInfo<'a> {
+    /// Decodes the tool call's typed arguments.
+    pub fn parse_args<T: DeserializeOwned>(&self) -> AnyResult<T> {
+        decode_args(self.tool_name, self.args)
+    }
+
+    /// Decodes the tool call's typed output.
+    pub fn parse_output<T: DeserializeOwned>(&self) -> AnyResult<T> {
+        T::deserialize(self.output)
+            .map_err(|e| anyhow!("invalid output for '{}': {e}", self.tool_name))
+    }
 }
 
 /// Maps tool names to tools.
@@ -400,7 +425,7 @@ mod tests {
             ToolCompletion {
                 renderer: "sh".to_owned(),
                 output: ToolOutput::Failed {
-                    error: "invalid arguments for 'sh': expected {\"command\": \"...\"}".to_owned(),
+                    error: "invalid arguments for 'sh': missing field `command`".to_owned(),
                 },
             }
         );
@@ -429,7 +454,7 @@ mod tests {
         let completion = registry
             .call(app.tool_call_info(&tc.tool_name, &tc.args))
             .await;
-        let error = "invalid arguments for 'sh': expected {\"command\": \"...\"}";
+        let error = "invalid arguments for 'sh': invalid type: integer `123`, expected a string";
         assert_eq!(
             completion,
             ToolCompletion {

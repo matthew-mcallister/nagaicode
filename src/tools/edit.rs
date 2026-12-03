@@ -1,8 +1,11 @@
+// XXX: Probably handle the case where the model emits parallel edits to
+// the same file
 use std::borrow::Cow;
 use std::path::Path;
 
 use anyhow::anyhow;
 use futures::future::BoxFuture;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use similar::TextDiff;
 
@@ -10,9 +13,9 @@ use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer, decode_args, encode_output};
 use crate::ui::markdown::ResumePoint;
-use crate::ui::render_item::{ErrorRenderItem, RenderItem};
+use crate::ui::render_item::RenderItem;
 use crate::ui::style::{Style, Theme};
 use crate::ui::styled_string::StyledString;
 use crate::ui::text::{Row, SPACES, ellipsize, wrap_line_naive};
@@ -25,7 +28,24 @@ const MAX_ROWS: usize = 11;
 /// How many bytes to inspect during line ending detection
 const LINE_ENDING_WINDOW: usize = 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Deserialize)]
+struct EditArgs {
+    filepath: String,
+    old_string: String,
+    new_string: String,
+    #[serde(default)]
+    replace_all: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct EditOutput {
+    matches: usize,
+    line_ending: Option<LineEnding>,
+    diff: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
 enum LineEnding {
     Lf,
     Crlf,
@@ -127,29 +147,13 @@ impl Tool for EditTool {
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
         Box::pin(async move {
-            let input = info.input;
-            let invalid = || anyhow!("arguments don't match schema");
-            let filepath = input
-                .get("filepath")
-                .and_then(Value::as_str)
-                .ok_or_else(invalid)?;
-            let old_string = input
-                .get("old_string")
-                .and_then(Value::as_str)
-                .ok_or_else(invalid)?;
-            let new_string = input
-                .get("new_string")
-                .and_then(Value::as_str)
-                .ok_or_else(invalid)?;
-            let replace_all = input
-                .get("replace_all")
-                .and_then(Value::as_bool)
-                .ok_or_else(invalid)?;
+            let args: EditArgs = decode_args(self.name(), info.input)?;
 
-            if old_string.is_empty() {
+            if args.old_string.is_empty() {
                 return Err(anyhow!("old_string must not be empty"));
             }
 
+            let filepath = &args.filepath;
             let path = info.cwd.join(filepath);
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| anyhow!("{filepath}: {e}"))?;
@@ -157,11 +161,11 @@ impl Tool for EditTool {
             // Models don't natively handle CRLF so do conversion if needed
             let detected = detect_line_ending(text.as_bytes());
             let line_ending = detected.unwrap_or_default();
-            let old_string = line_ending.normalize(old_string);
-            let new_string = line_ending.normalize(new_string);
+            let old_string = line_ending.normalize(&args.old_string);
+            let new_string = line_ending.normalize(&args.new_string);
 
             let matches = text.match_indices(old_string.as_ref()).count();
-            if !replace_all {
+            if !args.replace_all {
                 if matches > 1 {
                     return Err(anyhow!(
                         "{filepath}: replacement failed: old string not unique, \
@@ -169,13 +173,17 @@ impl Tool for EditTool {
                     ));
                 }
                 if matches == 0 {
+                    // TODO: Tweak message
+                    // TODO maybe: Compare last read/edit time from
+                    // session history with file mtime to precisely
+                    // determine if file changed
                     return Err(anyhow!(
                         "{filepath}: replacement failed: no matches found, \
                         file may have changed"));
                 }
             }
 
-            let edited = if replace_all {
+            let edited = if args.replace_all {
                 text.replace(old_string.as_ref(), new_string.as_ref())
             } else {
                 text.replacen(old_string.as_ref(), new_string.as_ref(), 1)
@@ -185,14 +193,11 @@ impl Tool for EditTool {
                 std::fs::write(&path, &edited).map_err(|e| anyhow!("{filepath}: {e}"))?;
             }
 
-            Ok(json!({
-                "matches": matches,
-                "line_ending": match detected {
-                    Some(le) => Value::String(le.name().into()),
-                    None => Value::Null,
-                },
-                "diff": diff,
-            }))
+            Ok(encode_output(&EditOutput {
+                matches,
+                line_ending: detected,
+                diff,
+            })?)
         })
     }
 }
@@ -218,47 +223,22 @@ impl ToolRenderer for EditRenderer {
     }
 
     fn render_to_ui(&self, info: &ToolRenderInfo) -> AnyResult<Box<dyn RenderItem>> {
-        let input = info.args;
-        let output = info.output;
-        if let Some(error) = output.get("error").and_then(Value::as_str) {
-            return Ok(Box::new(ErrorRenderItem::new(error.to_owned())));
-        }
-        let filepath = input
-            .get("filepath")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("invalid tool input"))?;
-        let diff = output
-            .get("diff")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("invalid tool output"))?;
-        let path = display_path(info.cwd, Path::new(filepath));
+        let args: EditArgs = info.parse_args()?;
+        let output: EditOutput = info.parse_output()?;
+        let path = display_path(info.cwd, Path::new(&args.filepath));
         Ok(Box::new(EditRenderItem {
             header: format!("Edited {path}"),
-            diff: diff.to_owned(),
+            diff: output.diff,
         }))
     }
 
     fn render_to_model(&self, info: &ToolRenderInfo) -> AnyResult<InterfaceToolOutput> {
-        let output = info.output;
-        if let Some(error) = output.get("error").and_then(Value::as_str) {
-            return Ok(InterfaceToolOutput {
-                content: vec![ToolOutputContent::Text {
-                    text: Cow::Owned(format!("error: {error}")),
-                }],
-            });
-        }
-        let matches = output
-            .get("matches")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| anyhow!("invalid tool output"))?;
-        let line_ending = output
-            .get("line_ending")
-            .and_then(Value::as_str);
-        let message = if let Some(le) = line_ending {
-            format!("detected line ending '{le}'\nmatches replaced: {matches}")
+        let output: EditOutput = info.parse_output()?;
+        let message = if let Some(le) = output.line_ending {
+            format!("detected line ending '{le}'\nmatches replaced: {}", output.matches)
         } else {
             let le = LineEnding::SYSTEM;
-            format!("unknown line ending, default to '{le}'\nmatches replaced: {matches}")
+            format!("unknown line ending, default to '{le}'\nmatches replaced: {}", output.matches)
         };
         Ok(InterfaceToolOutput {
             content: vec![ToolOutputContent::Text {
@@ -402,7 +382,6 @@ mod tests {
     use crate::cwd::Cwd;
     use crate::query::QueryError;
     use crate::ui::canvas::render_canvas;
-    use crate::ui::render_item::render_error;
     use crate::ui::style::THEME_DARK;
 
     fn write(dir: &Cwd, name: &str, contents: impl AsRef<[u8]>) -> String {
@@ -593,7 +572,7 @@ mod tests {
         // Invalid arguments are errors.
         assert_eq!(
             call(&app, &json!({})).unwrap_err().to_string(),
-            "arguments don't match schema"
+            "invalid arguments for 'edit': missing field `filepath`"
         );
         assert!(call(&app, &json!({
             "filepath": path, "old_string": "two", "new_string": "x", "replace_all": "no",
@@ -665,7 +644,12 @@ mod tests {
         let renderer = EditRenderer;
         let style = Style::new(THEME_DARK.text_base, THEME_DARK.bg_prompt);
 
-        let input = json!({ "filepath": dir.path().join("a.txt").to_string_lossy() });
+        let input = json!({
+            "filepath": dir.path().join("a.txt").to_string_lossy(),
+            "old_string": "two",
+            "new_string": "TWO",
+            "replace_all": false,
+        });
         let output = json!({ "matches": 1, "diff": "-two\n+TWO\n" });
 
         // Paths under cwd are rendered relative to it.
@@ -686,7 +670,12 @@ mod tests {
         );
 
         // Paths outside cwd are rendered as-is.
-        let input = json!({ "filepath": "/elsewhere/b.txt" });
+        let input = json!({
+            "filepath": "/elsewhere/b.txt",
+            "old_string": "two",
+            "new_string": "TWO",
+            "replace_all": false,
+        });
         let item = renderer.render_to_ui(&info(&dir, &input, &output)).unwrap();
         assert_eq!(item.query("/header").unwrap(), json!("Edited /elsewhere/b.txt"));
 
@@ -705,14 +694,6 @@ mod tests {
         // Narrow widths render nothing.
         assert_eq!(render(&renderer, &dir, 7, &input, &output).unwrap(), "");
 
-        // Errors render as error messages.
-        let error_output = json!({ "error": "boom" });
-        let item = renderer.render_to_ui(&info(&dir, &input, &error_output)).unwrap();
-        assert_eq!(item.query("/type").unwrap(), json!("error"));
-        let (mut lines, _) = item.render(&THEME_DARK, 20, Default::default());
-        let mut expected = render_error(&THEME_DARK, 20, "boom");
-        assert_eq!(render_canvas(&mut lines[..]), render_canvas(&mut expected[..]));
-
         // Incomplete input or output is rejected.
         assert!(renderer.render_to_ui(&info(&dir, &json!({}), &output)).is_err());
         assert!(renderer.render_to_ui(&info(&dir, &input, &json!({}))).is_err());
@@ -726,7 +707,12 @@ mod tests {
         let style = Style::new(THEME_DARK.text_base, THEME_DARK.bg_prompt);
         let ellipsis_style = Style::new(THEME_DARK.text_subtle, THEME_DARK.bg_prompt);
 
-        let input = json!({ "filepath": "a.txt" });
+        let input = json!({
+            "filepath": "a.txt",
+            "old_string": "x",
+            "new_string": "y",
+            "replace_all": false,
+        });
         let output = json!({ "matches": 1, "diff": format!("{}\n", "x".repeat(200)) });
         let line = || format!("{style}  xxxxxxxxxx  ");
         assert_eq!(
@@ -748,7 +734,12 @@ mod tests {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
         let renderer = EditRenderer;
-        let input = json!({ "filepath": dir.path().join("a.txt").to_string_lossy() });
+        let input = json!({
+            "filepath": dir.path().join("a.txt").to_string_lossy(),
+            "old_string": "two",
+            "new_string": "TWO",
+            "replace_all": false,
+        });
 
         let output = json!({ "matches": 3, "line_ending": "crlf", "diff": "-two\n+TWO\n" });
         let result = renderer.render_to_model(&info(&dir, &input, &output)).unwrap();
@@ -768,15 +759,6 @@ mod tests {
             vec![ToolOutputContent::Text {
                 text: Cow::Owned("detected line ending 'lf'\nmatches replaced: 0".into())
             }]
-        );
-
-        // Errors render as a single text item.
-        let result = renderer
-            .render_to_model(&info(&dir, &input, &json!({ "error": "boom" })))
-            .unwrap();
-        assert_eq!(
-            result.content,
-            vec![ToolOutputContent::Text { text: Cow::Owned("error: boom".into()) }]
         );
 
         assert!(renderer.render_to_model(&info(&dir, &input, &json!({}))).is_err());

@@ -115,7 +115,7 @@ mod tests {
             outputs[2],
             json!({
                 "status": "failed",
-                "content": "invalid arguments for 'sh': expected {\"command\": \"...\"}",
+                "content": "invalid arguments for 'sh': invalid type: integer `123`, expected a string",
             })
         );
         assert_eq!(

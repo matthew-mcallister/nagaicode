@@ -1,16 +1,28 @@
 use std::borrow::Cow;
 use std::path::Path;
 
-use anyhow::anyhow;
 use futures::future::BoxFuture;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
-use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer};
+use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer, decode_args, encode_output};
 use crate::ui::render_item::{SystemRenderItem, RenderItem};
+
+#[derive(Debug, Deserialize)]
+struct WriteArgs {
+    filepath: String,
+    content: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct WriteOutput {
+    created: bool,
+    num_bytes: usize,
+}
 
 /// Creates or overwrites a text file with the given content.
 #[derive(Debug)]
@@ -70,25 +82,19 @@ impl Tool for WriteTool {
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
         Box::pin(async move {
-            let input = info.input;
-            let invalid = || anyhow!("arguments don't match schema");
-            let filepath = input
-                .get("filepath")
-                .and_then(Value::as_str)
-                .ok_or_else(invalid)?;
-            let content = input
-                .get("content")
-                .and_then(Value::as_str)
-                .ok_or_else(invalid)?;
+            let args: WriteArgs = decode_args(self.name(), info.input)?;
 
-            let path = info.cwd.join(filepath);
+            let path = info.cwd.join(&args.filepath);
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 std::fs::create_dir_all(parent)?;
             }
             let created = !path.exists();
-            std::fs::write(&path, content)?;
+            std::fs::write(&path, &args.content)?;
 
-            Ok(json!({ "created": created, "num_bytes": content.len() }))
+            Ok(encode_output(&WriteOutput {
+                created,
+                num_bytes: args.content.len(),
+            })?)
         })
     }
 }
@@ -114,18 +120,10 @@ impl ToolRenderer for WriteRenderer {
     }
 
     fn render_to_ui(&self, info: &ToolRenderInfo) -> AnyResult<Box<dyn RenderItem>> {
-        let input = info.args;
-        let output = info.output;
-        let filepath = input
-            .get("filepath")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("invalid tool input"))?;
-        let created = output
-            .get("created")
-            .and_then(Value::as_bool)
-            .ok_or_else(|| anyhow!("invalid tool output"))?;
-        let path = display_path(info.cwd, Path::new(filepath));
-        let message = if created {
+        let args: WriteArgs = info.parse_args()?;
+        let output: WriteOutput = info.parse_output()?;
+        let path = display_path(info.cwd, Path::new(&args.filepath));
+        let message = if output.created {
             format!("Created {path}")
         } else {
             format!("Overwrote {path}")
@@ -134,24 +132,15 @@ impl ToolRenderer for WriteRenderer {
     }
 
     fn render_to_model(&self, info: &ToolRenderInfo) -> AnyResult<InterfaceToolOutput> {
-        let input = info.args;
-        let output = info.output;
-        let filepath = input
-            .get("filepath")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("invalid tool input"))?;
-        let created = output
-            .get("created")
-            .and_then(Value::as_bool)
-            .ok_or_else(|| anyhow!("invalid tool output"))?;
-        let num_bytes = output
-            .get("num_bytes")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| anyhow!("invalid tool output"))?;
-        let verb = if created { "created" } else { "overwrote" };
+        let args: WriteArgs = info.parse_args()?;
+        let output: WriteOutput = info.parse_output()?;
+        let verb = if output.created { "created" } else { "overwrote" };
         Ok(InterfaceToolOutput {
             content: vec![ToolOutputContent::Text {
-                text: Cow::Owned(format!("{verb} {filepath}\nwrote {num_bytes} bytes")),
+                text: Cow::Owned(format!(
+                    "{verb} {}\nwrote {} bytes",
+                    args.filepath, output.num_bytes
+                )),
             }],
         })
     }
