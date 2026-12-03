@@ -94,7 +94,13 @@ pub enum ChatMessage<'a> {
     /// A visible assistant response.
     Response { content: &'a str },
     /// Assistant reasoning ("thought") content.
-    Reasoning { content: &'a str },
+    Reasoning {
+        /// Upstream item id, e.g. "rs_...".
+        id: Option<&'a str>,
+        text: Option<&'a str>,
+        /// Encrypted reasoning, opaque to us.
+        encrypted: Option<&'a str>,
+    },
     /// A tool invocation requested by the assistant.
     ToolCall {
         call_id: &'a str,
@@ -114,7 +120,8 @@ pub enum ChatMessage<'a> {
 /// Builds the conversation history from a session's items.
 ///
 /// Text items are always included; reasoning items are only included when
-/// `include_reasoning` is true, preferring the summary over the raw text.
+/// `include_reasoning` is true. Reasoning text falls back to the summary when
+/// absent; items with no text, summary, or encrypted content are omitted.
 ///
 /// Tool calls are rendered as a block of calls followed by a block of outputs,
 /// since some providers expect this format. ToolRegistry handles fallback for
@@ -148,10 +155,16 @@ pub fn build_history<'a>(
                 if !include_reasoning {
                     continue;
                 }
-                let text = content.summary.as_deref().or(content.text.as_deref());
-                if let Some(text) = text {
-                    messages.push(ChatMessage::Reasoning { content: text });
+                let text = content.text.as_deref().or(content.summary.as_deref());
+                let encrypted = content.encrypted.as_deref();
+                if text.is_none() && encrypted.is_none() {
+                    continue;
                 }
+                messages.push(ChatMessage::Reasoning {
+                    id: item.upstream_id.as_deref(),
+                    text,
+                    encrypted,
+                });
             }
             ItemContent::ToolCall(content) => {
                 let output = tools.render_to_interface(cwd, content);
@@ -450,7 +463,11 @@ mod tests {
             build_history(&registry, Path::new(""), &[], &items, true),
             vec![
                 ChatMessage::Message { content: "hello" },
-                ChatMessage::Reasoning { content: "summarizing" },
+                ChatMessage::Reasoning {
+                    id: None,
+                    text: Some("thinking"),
+                    encrypted: None,
+                },
                 ChatMessage::Response { content: "hi there" },
                 sh_call.clone(),
                 ChatMessage::ToolCall {

@@ -123,7 +123,12 @@ enum InputItem<'a> {
     Reasoning {
         #[serde(rename = "type")]
         r#type: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<&'a str>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
         content: Vec<ReasoningText<'a>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        encrypted_content: Option<&'a str>,
     },
     FunctionCall {
         #[serde(rename = "type")]
@@ -232,12 +237,22 @@ impl<'a> CreateResponseRequest<'a> {
                     role: "assistant",
                     content,
                 },
-                ChatMessage::Reasoning { content } => InputItem::Reasoning {
+                ChatMessage::Reasoning {
+                    id,
+                    text,
+                    encrypted,
+                } => InputItem::Reasoning {
                     r#type: "reasoning",
-                    content: vec![ReasoningText {
-                        r#type: "reasoning_text",
-                        text: content,
-                    }],
+                    id: *id,
+                    content: text
+                        .map(|text| {
+                            vec![ReasoningText {
+                                r#type: "reasoning_text",
+                                text,
+                            }]
+                        })
+                        .unwrap_or_default(),
+                    encrypted_content: *encrypted,
                 },
                 ChatMessage::ToolCall {
                     call_id,

@@ -473,7 +473,102 @@ async fn test_agent_history() {
         json!([
             body["input"][0],
             {"type": "message", "role": "user", "content": "what is 1+1?"},
-            {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "I should add."}]},
+            {"type": "reasoning", "id": "rs_1", "content": [{"type": "reasoning_text", "text": "I should add."}]},
+            {"type": "message", "role": "assistant", "content": "The answer is 2."},
+            {"type": "message", "role": "user", "content": "thanks!"}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn test_agent_encrypted_reasoning() {
+    use crate::item::{Item, ItemContent, ReasoningContent};
+
+    let mut app = App::new().unwrap();
+
+    let provider = Provider::create(
+        app.conn(),
+        "test",
+        InterfaceId::Openai,
+        "sk-test",
+        Some("https://example.test/v1"),
+    ).unwrap();
+    let model = Model::create(app.conn(), provider.id, "gpt-4").unwrap();
+    app.switch_model(provider, model).unwrap();
+
+    let url = "https://example.test/v1/responses";
+
+    // First turn: the encrypted content only appears on the completed item,
+    // not on the added one.
+    app.client_mut().add_response(
+        url,
+        ResponseData::Sse(QueueStream::from(vec![
+            Ok(SseEvent::Open),
+            Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
+            Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[]}}"#)),
+            Ok(create_message_event(r#"{"type":"response.reasoning_text.delta","item_id":"rs_1","output_index":0,"delta":"I should add."}"#)),
+            Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"encrypted-blob"}}"#)),
+            Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":1,"item":{"id":"msg_1","type":"message","status":"in_progress","role":"assistant","content":[]}}"#)),
+            Ok(create_message_event(r#"{"type":"response.output_text.delta","item_id":"msg_1","output_index":1,"delta":"The answer is 2."}"#)),
+            Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":1,"item":{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"The answer is 2."}]}}"#)),
+            Ok(create_message_event(r#"{"type":"response.completed","response":{"id":"resp-1","status":"completed"}}"#)),
+            Ok(create_message_event("[DONE]")),
+        ])),
+    );
+
+    for c in "what is 1+1?".chars() {
+        app.handle_input(Event::Key(KeyEvent::from(KeyCode::Char(c))))
+            .await;
+    }
+    app.handle_input(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))).await;
+    app.await_task().await;
+    app.process_pending_events().await;
+
+    let session_id = app.query("/session/id").unwrap().as_i64().unwrap() as i32;
+    let items = Item::list_by_session(app.conn(), session_id).unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[1].content, ItemContent::Reasoning(ReasoningContent {
+        text: Some("I should add.".to_owned()),
+        summary: None,
+        encrypted: Some("encrypted-blob".to_owned()),
+    }));
+
+    // Second turn: the reasoning item is replayed with its encrypted content.
+    app.client_mut().add_response(
+        url,
+        ResponseData::Sse(QueueStream::from(vec![
+            Ok(SseEvent::Open),
+            Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-2","status":"in_progress"}}"#)),
+            Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_2","type":"message","status":"in_progress","role":"assistant","content":[]}}"#)),
+            Ok(create_message_event(r#"{"type":"response.output_text.delta","item_id":"msg_2","output_index":0,"delta":"You're welcome!"}"#)),
+            Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_2","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"You're welcome!"}]}}"#)),
+            Ok(create_message_event(r#"{"type":"response.completed","response":{"id":"resp-2","status":"completed"}}"#)),
+            Ok(create_message_event("[DONE]")),
+        ])),
+    );
+
+    for c in "thanks!".chars() {
+        app.handle_input(Event::Key(KeyEvent::from(KeyCode::Char(c))))
+            .await;
+    }
+    app.handle_input(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))).await;
+    app.await_task().await;
+    app.process_pending_events().await;
+
+    let requests = app.client_mut().get_requests();
+    assert_eq!(requests.len(), 2);
+    let body = request_body_value(&requests[1]);
+    assert_eq!(
+        body["input"],
+        json!([
+            body["input"][0],
+            {"type": "message", "role": "user", "content": "what is 1+1?"},
+            {
+                "type": "reasoning",
+                "id": "rs_1",
+                "content": [{"type": "reasoning_text", "text": "I should add."}],
+                "encrypted_content": "encrypted-blob",
+            },
             {"type": "message", "role": "assistant", "content": "The answer is 2."},
             {"type": "message", "role": "user", "content": "thanks!"}
         ])

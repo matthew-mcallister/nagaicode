@@ -10,7 +10,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::app::AppEvent;
 use crate::error::AnyResult;
 use crate::interface::{InferenceEvent, ItemDelta, OutputItemEvent};
-use crate::item::{DbItem, ItemType, NewDbItem};
+use crate::item::{DbItem, ItemType, NewDbItem, UpdatedItem};
 use crate::session::{Response, Session, Turn, TurnType};
 
 /// Dumb data pipe. Consumes events off the wire and writes to the DB. Sends
@@ -162,7 +162,17 @@ impl<'a, S> StreamProcessor<'a, S> {
             return self.handle_item_added(done);
         }
         let Some(item) = self.items.get_mut(&done.output_index) else { return Ok(()) };
-        item.set_raw_data(self.conn, done.raw.to_string())?;
+        item.update(
+            self.conn,
+            UpdatedItem {
+                raw_data: Some(done.raw.to_string()),
+                encrypted_text: done
+                    .raw
+                    .get("encrypted_content")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
+            },
+        )?;
         let _ = self.send.send(AppEvent::DbItemUpdated { item: item.clone() });
         Ok(())
     }

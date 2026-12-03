@@ -142,6 +142,14 @@ pub struct NewDbItem<'a> {
     pub raw_data: Option<&'a str>,
 }
 
+/// Fields to update on an item. Absent fields are left untouched.
+#[derive(Debug, Default, AsChangeset)]
+#[diesel(table_name = item)]
+pub struct UpdatedItem {
+    pub raw_data: Option<String>,
+    pub encrypted_text: Option<String>,
+}
+
 impl DbItem {
     pub fn create(conn: &mut SqliteConnection, mut new: NewDbItem<'_>) -> AnyResult<DbItem> {
         conn.transaction(|conn| {
@@ -183,12 +191,21 @@ impl DbItem {
         Ok(())
     }
 
-    pub fn set_raw_data(&mut self, conn: &mut SqliteConnection, raw_data: String) -> AnyResult<()> {
+    pub fn update(
+        &mut self,
+        conn: &mut SqliteConnection,
+        update: UpdatedItem,
+    ) -> AnyResult<()> {
         use crate::schema::item::dsl;
-        self.raw_data = Some(raw_data);
         diesel::update(dsl::item.filter(dsl::id.eq(self.id)))
-            .set(dsl::raw_data.eq(self.raw_data.as_deref()))
+            .set(&update)
             .execute(conn)?;
+        if let Some(raw_data) = update.raw_data {
+            self.raw_data = Some(raw_data);
+        }
+        if let Some(encrypted_text) = update.encrypted_text {
+            self.encrypted_text = Some(encrypted_text);
+        }
         Ok(())
     }
 
