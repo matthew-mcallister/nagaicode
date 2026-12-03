@@ -1,3 +1,12 @@
+//! Command parsing for slash (/) commands and bang (!) commands.
+//! 
+//! Slash commands are processed using a nested trie structure so that an
+//! unambiguous prefix of any command can be used as a shortcut. For example:
+//! 
+//!   /m s  ->  /model switch
+//!   /s rew  ->  /session rewind
+//!   /s res  ->  /session restore
+
 use std::sync::Arc;
 
 use anyhow::anyhow;
@@ -311,7 +320,7 @@ const USAGE: &str = dedent!("
       /quit
 ");
 
-static COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[
+const COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[
     ("provider", parse_provider),
     ("model", parse_model),
     ("session", parse_session),
@@ -320,18 +329,18 @@ static COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[
     ("help", parse_help),
 ]);
 
-static PROVIDER_COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[
+const PROVIDER_COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[
     ("new", parse_provider_new),
     ("ls", parse_provider_ls),
     ("rm", parse_provider_rm),
 ]);
 
-static MODEL_COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[
+const MODEL_COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[
     ("ls", parse_model_ls),
     ("switch", parse_model_switch),
 ]);
 
-static SESSION_COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[
+const SESSION_COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[
     ("ls", parse_session_ls),
     ("new", parse_session_new),
     ("switch", parse_session_switch),
@@ -339,7 +348,7 @@ static SESSION_COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[
     ("restore", parse_session_restore),
 ]);
 
-static DEBUG_COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[("query", parse_debug_query)]);
+const DEBUG_COMMANDS: Trie<ParseFn> = Trie::<ParseFn>::build(&[("query", parse_debug_query)]);
 
 fn lookup(trie: &Trie<ParseFn>, usage: &'static str, input: &str) -> Result<ParseFn, AnyError> {
     match trie.resolve(input) {
@@ -890,7 +899,7 @@ mod tests {
 
     #[test]
     fn test_trie_exact_match() {
-        static COMMANDS: Trie<u8> = Trie::<u8>::build(&[
+        const COMMANDS: Trie<u8> = Trie::<u8>::build(&[
             ("new", 1),
             ("news", 2),
             ("next", 3),
