@@ -20,7 +20,7 @@ use crate::ui::render_item::{RenderItem, SystemRenderItem};
 const MAX_IMAGE_MB: u64 = 20;
 const MAX_IMAGE_BYTES: u64 = MAX_IMAGE_MB * 1024 * 1024;
 
-const SUPPORTED_MIME_TYPES: &[&str] = &[
+pub(crate) const SUPPORTED_MIME_TYPES: &[&str] = &[
     "image/png",
     "image/jpeg",
     "image/webp",

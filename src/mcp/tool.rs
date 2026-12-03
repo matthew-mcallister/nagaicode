@@ -14,6 +14,7 @@ use crate::item::ToolRenderInfo;
 use crate::mcp::json_rpc::{ErrorStd, ResponseBody};
 use crate::mcp::McpServer;
 use crate::query::{DataQuery, QueryError, QueryField};
+use crate::tools::read_image::SUPPORTED_MIME_TYPES;
 use crate::tools::{InterfaceToolOutput, Tool, ToolCallInfo, ToolRenderer};
 use crate::ui::render_item::{RenderItem, SystemRenderItem};
 
@@ -74,7 +75,11 @@ enum UnstructuredContent {
     Text {
         text: String,
     },
-    Image,
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
     Audio,
     ResourceLink,
     Resource,
@@ -87,8 +92,21 @@ fn render_unstructured(content: &[UnstructuredContent]) -> AnyResult<InterfaceTo
             UnstructuredContent::Text { text } => {
                 output.push(InterfaceToolOutputContent::Text { text: Cow::Owned(text.clone()) });
             }
-            // TODO: We support images now
-            UnstructuredContent::Image => warn!("unsupported MCP content type: image"),
+            UnstructuredContent::Image { data, mime_type } => {
+                if SUPPORTED_MIME_TYPES.contains(&mime_type.as_str()) {
+                    output.push(InterfaceToolOutputContent::Image {
+                        url: Cow::Owned(format!("data:{mime_type};base64,{data}")),
+                    });
+                } else {
+                    warn!("unsupported MCP image type: {mime_type}");
+                    let text = format!(
+                        "warning: output omitted: unsupported image type: {mime_type}"
+                    );
+                    output.push(InterfaceToolOutputContent::Text {
+                        text: Cow::Owned(text),
+                    });
+                }
+            }
             UnstructuredContent::Audio => warn!("unsupported MCP content type: audio"),
             UnstructuredContent::ResourceLink => warn!("unsupported MCP content type: resource_link"),
             UnstructuredContent::Resource => warn!("unsupported MCP content type: resource"),
@@ -393,12 +411,72 @@ mod tests {
         assert_eq!(request.method.as_ref(), "tools/list");
     }
 
+    /// 1x1 transparent PNG.
+    const PNG_BASE64: &str = "\
+        iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8Dw\
+        HwAFAAH/q842iQAAAABJRU5ErkJggg==";
+
+    async fn render_tool_output(
+        result: Value,
+    ) -> AnyResult<Vec<InterfaceToolOutputContent<'static>>> {
+        let (server, responses, mut requests) = mock_server();
+        let tool = mock_tool(server);
+        let input = json!({});
+        responses.send(Ok(ResponseBody::Result(result))).unwrap();
+        let client = DefaultClient::default();
+        let output = tool.call(call_info(&client, &input)).await.unwrap();
+        let request = requests.recv().await.unwrap();
+        assert_eq!(request.method.as_ref(), "tools/call");
+        McpRenderer.render_to_model(&info(&input, &output)).map(|output| output.content)
+    }
+
+    #[tokio::test]
+    async fn test_render_model_image() {
+        let output = render_tool_output(json!({
+            "content": [{
+                "type": "image",
+                "data": PNG_BASE64,
+                "mimeType": "image/png",
+                "annotations": {
+                    "audience": ["user"],
+                    "priority": 0.9,
+                },
+            }],
+            "isError": false,
+        }))
+        .await
+        .unwrap();
+        assert_eq!(output, vec![image(&format!("data:image/png;base64,{PNG_BASE64}"))]);
+    }
+
+    #[tokio::test]
+    async fn test_render_model_image_unsupported() {
+        let output = render_tool_output(json!({
+            "content": [{
+                "type": "image",
+                "data": PNG_BASE64,
+                "mimeType": "image/gif",
+            }],
+            "isError": false,
+        }))
+        .await
+        .unwrap();
+        assert_eq!(
+            output,
+            vec![text("warning: output omitted: unsupported image type: image/gif")]
+        );
+    }
+
     fn info<'a>(args: &'a Value, output: &'a Value) -> ToolRenderInfo<'a> {
         ToolRenderInfo { tool_name: "mcp__test", cwd: Path::new(""), args, output }
     }
 
     fn text(text: &str) -> InterfaceToolOutputContent<'static> {
         InterfaceToolOutputContent::Text { text: Cow::Owned(text.to_owned()) }
+    }
+
+    fn image(url: &str) -> InterfaceToolOutputContent<'static> {
+        InterfaceToolOutputContent::Image { url: Cow::Owned(url.to_owned()) }
     }
 
     fn render(output: &Value) -> AnyResult<Vec<InterfaceToolOutputContent<'static>>> {
@@ -421,7 +499,10 @@ mod tests {
             ],
             "structuredContent": { "ignored": true },
         });
-        assert_eq!(render(&output).unwrap(), vec![text("Found 2 users"), text("Done.")]);
+        assert_eq!(
+            render(&output).unwrap(),
+            vec![text("Found 2 users"), image("data:image/png;base64,"), text("Done.")]
+        );
     }
 
     #[test]
