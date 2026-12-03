@@ -173,13 +173,12 @@ impl Tool for EditTool {
                     ));
                 }
                 if matches == 0 {
-                    // TODO: Tweak message
                     // TODO maybe: Compare last read/edit time from
                     // session history with file mtime to precisely
                     // determine if file changed
                     return Err(anyhow!(
                         "{filepath}: replacement failed: no matches found, \
-                        file may have changed"));
+                        input may be incorrect or file may have changed"));
                 }
             }
 
@@ -605,7 +604,7 @@ mod tests {
         })).unwrap_err();
         assert_eq!(
             err.to_string(),
-            format!("{path}: replacement failed: no matches found, file may have changed")
+            format!("{path}: replacement failed: no matches found, input may be incorrect or file may have changed")
         );
 
         // Failed edits leave the file untouched.
