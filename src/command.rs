@@ -287,14 +287,15 @@ impl<T: Copy> Trie<T> {
         for byte in input.bytes() {
             node = self.successor(node, byte).ok_or(LookupError::Unknown)?;
         }
+        if let Some(value) = self.nodes[node as usize].value.as_ref() { return Ok(value); }
         if !self.nodes[node as usize].unique {
             return Err(LookupError::Ambiguous);
         }
         // At this point, command is uniquely determined; each node has 1 child
-        while self.nodes[node as usize].value.is_none() {
+        loop {
             node = self.edges[self.nodes[node as usize].edge_offset as usize];
+            if let Some(value) = self.nodes[node as usize].value.as_ref() { return Ok(value); }
         }
-        Ok(self.nodes[node as usize].value.as_ref().unwrap())
     }
 }
 
@@ -885,5 +886,21 @@ mod tests {
 
         let unknown = parse_args(vec!["session".into(), "foo".into()]);
         assert!(unknown.is_err(), "expected error, got {:?}", unknown.unwrap());
+    }
+
+    #[test]
+    fn test_trie_exact_match() {
+        static COMMANDS: Trie<u8> = Trie::<u8>::build(&[
+            ("new", 1),
+            ("news", 2),
+            ("next", 3),
+        ]);
+
+        assert_eq!(COMMANDS.resolve("new"), Ok(&1));
+        assert_eq!(COMMANDS.resolve("ne"), Err(LookupError::Ambiguous));
+        assert_eq!(COMMANDS.resolve("n"), Err(LookupError::Ambiguous));
+        assert_eq!(COMMANDS.resolve("news"), Ok(&2));
+        assert_eq!(COMMANDS.resolve("next"), Ok(&3));
+        assert_eq!(COMMANDS.resolve("newx"), Err(LookupError::Unknown));
     }
 }
