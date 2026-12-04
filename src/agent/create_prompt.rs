@@ -21,7 +21,7 @@ impl CreatePrompt {
     }
 
     async fn process(self, context: &mut TaskContext) -> AnyResult<()> {
-        let events: AnyResult<_> = context.connection()?.transaction(|conn| {
+        let events: AnyResult<_> = context.db_connection()?.transaction(|conn| {
             let session_id = self.session_id;
             let turn = Turn::create(conn, session_id, TurnType::User, None, None, None)?;
             let item = Item::create(conn, NewItem {

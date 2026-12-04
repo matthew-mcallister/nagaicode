@@ -28,7 +28,7 @@ impl ExecuteToolCall {
             })
             .await;
 
-        let new_item = context.connection()?.transaction(|cxn| -> AnyResult<_> {
+        let new_item = context.db_connection()?.transaction(|cxn| -> AnyResult<_> {
             self.item.set_output(cxn, completion.clone())?;
             let new_item = Item::create(cxn, NewItem {
                 session_id: self.item.session_id,

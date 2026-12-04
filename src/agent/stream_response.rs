@@ -38,7 +38,8 @@ impl StreamResponse {
     async fn process(self, context: &mut TaskContext) -> AnyResult<(i32, i32)> {
         let interface = self.provider.create_interface(&self.client)?;
 
-        let history = Item::list_by_session(context.connection()?, self.session.id)?;
+        let mut conn = context.db_connection()?;
+        let history = Item::list_by_session(&mut conn, self.session.id)?;
         // TODO: This should be done once at session create time, *not* at inference time
         let system_prompt_parts = build_system_prompt(SystemPromptContext {
             _session: &self.session,
@@ -62,11 +63,11 @@ impl StreamResponse {
         };
         let stream = interface.generate(params);
 
-        let base_seqno = Item::max_seqno(context.connection()?, self.session.id)?.unwrap_or(0) + 1;
+        let base_seqno = Item::max_seqno(&mut conn, self.session.id)?.unwrap_or(0) + 1;
         let mut processor = StreamProcessor::new(
             self.session,
             context.sender().clone(),
-            context.connection()?,
+            &mut conn,
             self.turn_id,
             base_seqno,
             stream,

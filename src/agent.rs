@@ -60,7 +60,7 @@ impl Agent {
             turn_id = Some(next_turn_id);
 
             let tool_calls =
-                Item::tool_calls_by_response(context.connection()?, response_id)?;
+                Item::tool_calls_by_response(&mut context.db_connection()?, response_id)?;
             if tool_calls.is_empty() {
                 return Ok(());
             }

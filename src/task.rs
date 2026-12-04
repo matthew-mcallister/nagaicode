@@ -34,7 +34,6 @@ pub struct TaskContext {
     cancel: CancellationToken,
     sender: UnboundedSender<AppEvent>,
     db_url: String,
-    connection: Option<SqliteConnection>,
     tool_registry: Arc<ToolRegistry>,
     client: DefaultClient,
     cwd: Arc<Cwd>,
@@ -60,7 +59,6 @@ impl TaskContext {
             cancel: CancellationToken::new(),
             sender,
             db_url,
-            connection: None,
             tool_registry,
             client,
             cwd,
@@ -79,12 +77,9 @@ impl TaskContext {
         &self.sender
     }
 
-    /// Returns a database connection which is lazily created on first use.
-    pub fn connection(&mut self) -> AnyResult<&mut SqliteConnection> {
-        if self.connection.is_none() {
-            self.connection = Some(crate::db::open(&self.db_url)?);
-        }
-        Ok(self.connection.as_mut().expect("connection opened"))
+    /// Opens a database connection.
+    pub fn db_connection(&self) -> AnyResult<SqliteConnection> {
+        crate::db::open(&self.db_url)
     }
 
     pub fn tool_registry(&self) -> &Arc<ToolRegistry> {
@@ -114,7 +109,6 @@ impl TaskContext {
             cancel,
             sender: self.sender.clone(),
             db_url: self.db_url.clone(),
-            connection: None,
             tool_registry: Arc::clone(&self.tool_registry),
             client: self.client.clone(),
             cwd: Arc::clone(&self.cwd),

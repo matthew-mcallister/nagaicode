@@ -180,7 +180,8 @@ impl RevalidateModelsTask {
     }
 
     async fn process(self, context: &mut TaskContext) -> AnyResult<()> {
-        revalidate_models(context.connection()?, &self.client).await
+        let mut conn = context.db_connection()?;
+        revalidate_models(&mut conn, &self.client).await
     }
 }
 
