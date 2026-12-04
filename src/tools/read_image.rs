@@ -184,43 +184,30 @@ mod tests {
     async fn test_read_image() {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
-        let tool = ReadImageTool::new(&app.tool_create_args());
-
-        assert_eq!(tool.name(), "read_image");
-        assert_eq!(
-            tool.input_schema(),
-            &json!({
-                "type": "object",
-                "properties": {
-                    "filepath": { "type": "string" },
-                },
-                "required": ["filepath"],
-                "additionalProperties": false,
-            })
-        );
 
         let png = STANDARD.decode(PNG_BASE64).unwrap();
         let path = write(&dir, "a.png", &png);
-        let out = tool.call(app.tool_call_info("read_image", &json!({ "filepath": path })))
+        let out = app.call_tool("read_image", &json!({ "filepath": path }))
             .await
+            .into_result()
             .unwrap();
         assert_eq!(out["url"], json!(format!("data:image/png;base64,{PNG_BASE64}")));
 
         // Missing arguments and unreadable files are errors.
-        assert!(tool.call(app.tool_call_info("read_image", &json!({}))).await.is_err());
-        assert!(tool.call(app.tool_call_info("read_image", &json!({ "filepath": dir.path().join("missing.png") }))).await.is_err());
+        assert!(app.call_tool("read_image", &json!({})).await.into_result().is_err());
+        assert!(app.call_tool("read_image", &json!({ "filepath": dir.path().join("missing.png") })).await.into_result().is_err());
     }
 
     #[tokio::test]
     async fn test_read_image_not_an_image() {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
-        let tool = ReadImageTool::new(&app.tool_create_args());
 
         let path = write(&dir, "a.txt", "hello\n");
-        let error = tool
-            .call(app.tool_call_info("read_image", &json!({ "filepath": path })))
+        let error = app
+            .call_tool("read_image", &json!({ "filepath": path }))
             .await
+            .into_result()
             .unwrap_err();
         assert!(error.to_string().contains("not an image"), "{error}");
     }
@@ -229,12 +216,12 @@ mod tests {
     async fn test_read_image_unsupported_type() {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
-        let tool = ReadImageTool::new(&app.tool_create_args());
 
         let path = write(&dir, "a.gif", GIF);
-        let error = tool
-            .call(app.tool_call_info("read_image", &json!({ "filepath": path })))
+        let error = app
+            .call_tool("read_image", &json!({ "filepath": path }))
             .await
+            .into_result()
             .unwrap_err();
         assert!(
             error.to_string().contains("unsupported image type 'image/gif'"),

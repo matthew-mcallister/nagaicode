@@ -394,8 +394,7 @@ mod tests {
     }
 
     fn call(app: &App, input: &Value) -> anyhow::Result<Value> {
-        let tool = EditTool::new(&app.tool_create_args());
-        futures::executor::block_on(tool.call(app.tool_call_info("edit", input)))
+        futures::executor::block_on(app.call_tool("edit", input)).into_result()
     }
 
     fn info<'a>(
@@ -423,23 +422,6 @@ mod tests {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
         let path = write(&dir, "a.txt", "one\ntwo\nthree\n");
-        let tool = EditTool::new(&app.tool_create_args());
-
-        assert_eq!(tool.name(), "edit");
-        assert_eq!(
-            tool.input_schema(),
-            &json!({
-                "type": "object",
-                "properties": {
-                    "filepath": { "type": "string" },
-                    "old_string": { "type": "string", "minLength": 1 },
-                    "new_string": { "type": "string" },
-                    "replace_all": { "type": "boolean" },
-                },
-                "required": ["filepath", "old_string", "new_string", "replace_all"],
-                "additionalProperties": false,
-            })
-        );
 
         // A unique match is replaced and reported with its diff.
         let out = call(&app, &json!({

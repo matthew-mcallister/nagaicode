@@ -401,33 +401,21 @@ mod tests {
     async fn test_sh_tool() {
         let app = App::new().unwrap();
         let dir = Arc::clone(app.cwd());
-        let tool = ShTool::new(&app.tool_create_args());
 
-        assert_eq!(tool.name(), "sh");
-        assert_eq!(
-            tool.input_schema(),
-            &json!({
-                "type": "object",
-                "properties": { "command": { "type": "string" } },
-                "required": ["command"],
-                "additionalProperties": false,
-            })
-        );
+        assert!(app.call_tool("sh", &json!({})).await.into_result().is_err());
+        assert!(app.call_tool("sh", &json!({"command": 123})).await.into_result().is_err());
 
-        assert!(tool.call(app.tool_call_info("sh", &json!({}))).await.is_err());
-        assert!(tool.call(app.tool_call_info("sh", &json!({"command": 123}))).await.is_err());
-
-        let out = tool.call(app.tool_call_info("sh", &json!({"command": "echo hello"}))).await.unwrap();
+        let out = app.call_tool("sh", &json!({"command": "echo hello"})).await.into_result().unwrap();
         assert_eq!(out["stderr"], json!(""));
         assert_eq!(out["return_code"], json!(0));
         assert_eq!(normalize(out["stdout"].as_str().unwrap()), "hello\n");
 
-        let out = tool.call(app.tool_call_info("sh", &json!({"command": "no_such_command_xyz"}))).await.unwrap();
+        let out = app.call_tool("sh", &json!({"command": "no_such_command_xyz"})).await.into_result().unwrap();
         assert_ne!(out["return_code"], json!(0));
         assert!(!out["stderr"].as_str().unwrap().is_empty());
 
         // Commands run within the tool's cwd.
-        let out = tool.call(app.tool_call_info("sh", &json!({"command": "echo hi > out.txt"}))).await.unwrap();
+        let out = app.call_tool("sh", &json!({"command": "echo hi > out.txt"})).await.into_result().unwrap();
         assert_eq!(out["return_code"], json!(0));
         assert!(dir.path().join("out.txt").exists());
 

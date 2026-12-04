@@ -243,18 +243,21 @@ impl App {
     }
 
     #[cfg(test)]
-    pub fn tool_call_info<'a>(
-        &'a self,
-        tool_name: &'a str,
-        input: &'a serde_json::Value,
-    ) -> crate::tools::ToolCallInfo<'a> {
-        crate::tools::ToolCallInfo {
-            session_id: self.session.as_ref().map_or(0, |session| session.id),
-            cwd: &self.cwd,
-            client: &self.client,
-            tool_name,
-            input,
-        }
+    pub(crate) async fn call_tool(
+        &self,
+        tool_name: &str,
+        input: &serde_json::Value,
+    ) -> crate::item::ToolOutput {
+        self.tool_registry
+            .call(crate::tools::ToolCallInfo {
+                session_id: self.session.as_ref().map_or(0, |session| session.id),
+                cwd: &self.cwd,
+                client: &self.client,
+                tool_name,
+                input,
+            })
+            .await
+            .output
     }
 
     fn input_text(&self) -> String {

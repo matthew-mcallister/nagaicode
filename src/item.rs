@@ -271,6 +271,16 @@ pub enum ToolOutput {
     Failed { error: String },
 }
 
+#[cfg(test)]
+impl ToolOutput {
+    pub(crate) fn into_result(self) -> AnyResult<Value> {
+        match self {
+            Self::Completed { value } => Ok(value),
+            Self::Failed { error } => Err(anyhow!(error)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ToolCall<'a> {
     pub tool_name: &'a str,

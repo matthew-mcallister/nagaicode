@@ -158,12 +158,12 @@ mod tests {
     #[tokio::test]
     async fn test_write() {
         let app = App::new().unwrap();
-        let tool = WriteTool::new(&app.tool_create_args());
         let path = app.cwd().path().join("a.txt");
 
-        let out = tool
-            .call(app.tool_call_info("write", &json!({ "filepath": path.to_string_lossy(), "content": "one\ntwo\n" })))
+        let out = app
+            .call_tool("write", &json!({ "filepath": path.to_string_lossy(), "content": "one\ntwo\n" }))
             .await
+            .into_result()
             .unwrap();
         assert_eq!(out["created"], json!(true));
         assert_eq!(out["num_bytes"], json!(8));
@@ -173,13 +173,13 @@ mod tests {
     #[tokio::test]
     async fn test_overwrite() {
         let app = App::new().unwrap();
-        let tool = WriteTool::new(&app.tool_create_args());
         let path = app.cwd().path().join("a.txt");
         std::fs::write(&path, "original").unwrap();
 
-        let out = tool
-            .call(app.tool_call_info("write", &json!({ "filepath": path.to_string_lossy(), "content": "replaced\n" })))
+        let out = app
+            .call_tool("write", &json!({ "filepath": path.to_string_lossy(), "content": "replaced\n" }))
             .await
+            .into_result()
             .unwrap();
         assert_eq!(out["created"], json!(false));
         assert_eq!(out["num_bytes"], json!(9));
@@ -189,12 +189,12 @@ mod tests {
     #[tokio::test]
     async fn test_write_creates_parent_dirs() {
         let app = App::new().unwrap();
-        let tool = WriteTool::new(&app.tool_create_args());
         let path = app.cwd().path().join("nested").join("dir").join("a.txt");
 
-        let out = tool
-            .call(app.tool_call_info("write", &json!({ "filepath": path.to_string_lossy(), "content": "hello" })))
+        let out = app
+            .call_tool("write", &json!({ "filepath": path.to_string_lossy(), "content": "hello" }))
             .await
+            .into_result()
             .unwrap();
         assert_eq!(out["created"], json!(true));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello");

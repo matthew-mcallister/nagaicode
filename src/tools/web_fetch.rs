@@ -378,14 +378,12 @@ mod tests {
 
     struct Fixture {
         app: App,
-        tool: WebFetchTool,
     }
 
     impl Fixture {
         fn new() -> Self {
             let app = App::new().unwrap();
-            let tool = WebFetchTool::new(&app.tool_create_args());
-            Self { app, tool }
+            Self { app }
         }
         
         async fn fetch(
@@ -419,9 +417,10 @@ mod tests {
                 status,
                 headers: header_map,
             })));
-            self.tool
-                .call(self.app.tool_call_info("web_fetch", input))
+            self.app
+                .call_tool("web_fetch", input)
                 .await
+                .into_result()
         }
     }
 

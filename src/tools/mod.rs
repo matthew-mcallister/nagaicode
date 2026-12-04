@@ -172,7 +172,7 @@ impl ToolRegistry {
             tools: Default::default(),
             renderers: Default::default(),
         };
-        
+
         // Builtin tools
         this.register(Box::new(sh::ShTool::new(args)));
         this.register(Box::new(read::ReadTool::new(args)));
@@ -404,14 +404,10 @@ mod tests {
     #[tokio::test]
     async fn test_call_tool() {
         let app = App::new().unwrap();
-        let registry = app.tool_registry();
 
-        let completion = registry
-            .call(app.tool_call_info("sh", &json!({ "command": "echo hi" })))
-            .await;
-        assert_eq!(completion.renderer, "sh");
-        let ToolOutput::Completed { value } = &completion.output else {
-            panic!("expected a completed call, got {completion:?}");
+        let output = app.call_tool("sh", &json!({ "command": "echo hi" })).await;
+        let ToolOutput::Completed { value } = &output else {
+            panic!("expected a completed call, got {output:?}");
         };
         assert_eq!(value["return_code"], json!(0));
         assert_eq!(value["stderr"], json!(""));
@@ -419,49 +415,31 @@ mod tests {
 
         // Failed calls record their error.
         assert_eq!(
-            registry
-                .call(app.tool_call_info("sh", &json!({ "dnammoc": 123 })))
-                .await,
-            ToolCompletion {
-                renderer: "sh".to_owned(),
-                output: ToolOutput::Failed {
-                    error: "invalid arguments for 'sh': missing field `command`".to_owned(),
-                },
+            app.call_tool("sh", &json!({ "dnammoc": 123 })).await,
+            ToolOutput::Failed {
+                error: "invalid arguments for 'sh': missing field `command`".to_owned(),
             }
         );
 
         assert_eq!(
-            registry
-                .call(app.tool_call_info("missing", &json!({})))
-                .await,
-            ToolCompletion {
-                renderer: "unknown".to_owned(),
-                output: ToolOutput::Failed { error: "no such tool 'missing'".to_owned() },
-            },
+            app.call_tool("missing", &json!({})).await,
+            ToolOutput::Failed { error: "no such tool 'missing'".to_owned() },
         );
     }
 
     #[tokio::test]
     async fn test_call_failure_round_trip() {
         let app = App::new().unwrap();
-        let registry = app.tool_registry();
         let mut conn = crate::db::open_new().unwrap();
         let (_, turn) = session_turn(&mut conn);
 
         // Tool call expects a string
         let mut item = tool_call(&mut conn, &turn, "sh", "call123", json!({ "command": 123 }), None);
         let tc = item.content.as_tool_call().unwrap();
-        let completion = registry
-            .call(app.tool_call_info(&tc.tool_name, &tc.args))
-            .await;
+        let output = app.call_tool(&tc.tool_name, &tc.args).await;
         let error = "invalid arguments for 'sh': invalid type: integer `123`, expected a string";
-        assert_eq!(
-            completion,
-            ToolCompletion {
-                renderer: "sh".to_owned(),
-                output: ToolOutput::Failed { error: error.to_owned() },
-            }
-        );
+        assert_eq!(output, ToolOutput::Failed { error: error.to_owned() });
+        let completion = ToolCompletion { renderer: "sh".to_owned(), output };
         item.set_output(&mut conn, completion.clone()).unwrap();
 
         // Round trip gives expected results

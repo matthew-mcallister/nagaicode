@@ -268,13 +268,14 @@ mod tests {
         std::fs::write(&path, "").unwrap();
     }
 
-    async fn glob_paths(app: &App, tool: &GlobTool, match_type: &str) -> Vec<String> {
-        let out = tool
-            .call(app.tool_call_info(
+    async fn glob_paths(app: &App, match_type: &str) -> Vec<String> {
+        let out = app
+            .call_tool(
                 "glob",
                 &json!({ "pattern": "**", "match": match_type, "max_results": 100 }),
-            ))
+            )
             .await
+            .into_result()
             .unwrap();
         let mut paths: Vec<String> = out["results"]
             .as_array()
@@ -294,15 +295,14 @@ mod tests {
         write(&dir, "a.txt");
         write(&dir, "src/b.jpg");
         write(&dir, "src/c.txt");
-        let tool = GlobTool::new(&app.tool_create_args());
 
         assert_eq!(
-            glob_paths(&app, &tool, "files").await,
+            glob_paths(&app, "files").await,
             ["a.txt", "src/b.jpg", "src/c.txt"]
         );
-        assert_eq!(glob_paths(&app, &tool, "directories").await, ["src/"]);
+        assert_eq!(glob_paths(&app, "directories").await, ["src/"]);
         assert_eq!(
-            glob_paths(&app, &tool, "all").await,
+            glob_paths(&app, "all").await,
             ["a.txt", "src/", "src/b.jpg", "src/c.txt"]
         );
     }
