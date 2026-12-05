@@ -56,7 +56,7 @@ mod tests {
 
     use crate::app::App;
     use crate::item::ToolCallContent;
-    use crate::session::Session;
+    use crate::session::{NewSession, Session};
 
     use super::*;
 
@@ -64,7 +64,13 @@ mod tests {
     async fn test_create_prompt() {
         let mut app = App::new().unwrap();
 
-        let session = Session::create(app.conn(), "Session").unwrap();
+        let session = Session::create(
+            app.conn(),
+            NewSession {
+                name: "Session",
+                parent_session_id: None,
+            },
+        ).unwrap();
         let turn = Turn::create(app.conn(), session.id, TurnType::Assistant, None, None, None)
             .unwrap();
         let tool_call = Item::create(

@@ -65,17 +65,18 @@ pub struct Session {
     pub name: String,
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
+    pub parent_session_id: Option<i32>,
 }
 
 #[derive(Debug, Insertable)]
 #[diesel(table_name = session)]
 pub struct NewSession<'a> {
     pub name: &'a str,
+    pub parent_session_id: Option<i32>,
 }
 
 impl Session {
-    pub fn create(conn: &mut SqliteConnection, name: &str) -> AnyResult<Session> {
-        let new = NewSession { name };
+    pub fn create(conn: &mut SqliteConnection, new: NewSession) -> AnyResult<Session> {
         let session = diesel::insert_into(session::table)
             .values(&new)
             .returning(session::all_columns)
@@ -93,6 +94,7 @@ impl Session {
 
     pub fn all(conn: &mut SqliteConnection) -> AnyResult<Vec<Session>> {
         let sessions = session::table
+            .filter(session::parent_session_id.is_null())
             .order(session::id.asc())
             .load::<Session>(conn)?;
         Ok(sessions)
@@ -101,6 +103,10 @@ impl Session {
     pub fn delete_by_id(conn: &mut SqliteConnection, id: i32) -> AnyResult<bool> {
         let count = diesel::delete(session::table.filter(session::id.eq(id))).execute(conn)?;
         Ok(count > 0)
+    }
+
+    pub fn is_subsession(&self) -> bool {
+        self.parent_session_id.is_some()
     }
 }
 
@@ -112,11 +118,13 @@ impl DataQuery for Session {
                 "name": self.query("/name")?,
                 "created_at": self.query("/created_at")?,
                 "updated_at": self.query("/updated_at")?,
+                "parent_session_id": self.query("/parent_session_id")?,
             }))),
             "id" => Ok(QueryField::Value(json!(self.id))),
             "name" => Ok(QueryField::Value(json!(self.name))),
             "created_at" => Ok(QueryField::Value(self.created_at.to_json())),
             "updated_at" => Ok(QueryField::Value(self.updated_at.to_json())),
+            "parent_session_id" => Ok(QueryField::Value(json!(self.parent_session_id))),
             _ => Err(QueryError::InvalidField(field.to_string())),
         }
     }
@@ -386,7 +394,13 @@ mod tests {
         use serde_json::json;
 
         let mut conn = crate::db::open_new().unwrap();
-        let session = Session::create(&mut conn, "Session 1").unwrap();
+        let session = Session::create(
+            &mut conn,
+            NewSession {
+                name: "Session 1",
+                parent_session_id: None,
+            },
+        ).unwrap();
         assert_eq!(
             session.query("/").unwrap(),
             json!({
@@ -394,6 +408,7 @@ mod tests {
                 "name": session.name,
                 "created_at": session.created_at.to_json(),
                 "updated_at": session.updated_at.to_json(),
+                "parent_session_id": session.parent_session_id,
             })
         );
 

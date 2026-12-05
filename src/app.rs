@@ -36,7 +36,7 @@ use crate::provider::Provider;
 use crate::query::{DataQuery, QueryError, QueryField};
 use crate::request::DefaultClient;
 use crate::item::DbItem;
-use crate::session::Session;
+use crate::session::{NewSession, Session};
 use crate::settings::{ModelRef, Settings};
 use crate::task::{Task, TaskContext, TaskError, TaskHandle, Tid};
 use crate::terminal::{DefaultTerminal, Terminal};
@@ -508,7 +508,13 @@ impl App {
         if let Some(session) = &self.session {
             return Ok(session.clone());
         }
-        let session = Session::create(&mut self.conn, name)?;
+        let session = Session::create(
+            &mut self.conn,
+            NewSession {
+                name,
+                parent_session_id: None,
+            },
+        )?;
         self.session = Some(session.clone());
         Ok(session)
     }
@@ -541,6 +547,9 @@ impl App {
         let Some(session) = Session::get_by_id(&mut self.conn, session_id)? else {
             return Err(anyhow!("no session with id {session_id}"));
         };
+        if session.is_subsession() {
+            return Err(anyhow!("cannot switch to subsession {session_id}"));
+        }
         let items = Item::list_by_session(&mut self.conn, session_id)?;
         self.clear_session().await?;
         self.session = Some(session);

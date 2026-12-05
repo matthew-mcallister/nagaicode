@@ -81,6 +81,7 @@ diesel::table! {
         name -> Text,
         created_at -> Timestamp,
         updated_at -> Timestamp,
+        parent_session_id -> Nullable<Integer>,
     }
 }
 

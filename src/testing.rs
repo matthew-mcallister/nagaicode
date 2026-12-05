@@ -17,7 +17,7 @@ use crate::config::Config;
 use crate::task::{Task, TaskContext};
 use crate::tools::ToolRegistry;
 use crate::item::{Item, ItemContent, NewItem, ToolCallContent, ToolCompletion, ToolOutput};
-use crate::session::{Session, Turn, TurnType};
+use crate::session::{NewSession, Session, Turn, TurnType};
 use crate::ui::UiContext;
 
 pub fn tool_registry() -> Arc<ToolRegistry> {
@@ -62,7 +62,13 @@ pub fn normalize_json(value: &Value) -> Value {
 }
 
 pub fn session_turn(conn: &mut SqliteConnection) -> (Session, Turn) {
-    let session = Session::create(conn, "Session").unwrap();
+    let session = Session::create(
+        conn,
+        NewSession {
+            name: "Session",
+            parent_session_id: None,
+        },
+    ).unwrap();
     let turn = Turn::create(conn, session.id, TurnType::Assistant, None, None, None)
         .unwrap();
     (session, turn)

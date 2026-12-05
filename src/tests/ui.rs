@@ -575,7 +575,7 @@ fn last_content(app: &App) -> String {
 
 #[tokio::test]
 async fn test_app_session_ls() {
-    use crate::session::Session;
+    use crate::session::{NewSession, Session};
 
     let mut app = App::new().unwrap();
 
@@ -587,10 +587,20 @@ async fn test_app_session_ls() {
 
     // Stored sessions are listed with no marker while none is active. Long
     // names are truncated to 30 columns.
-    let s1 = Session::create(app.conn(), "first").unwrap();
+    let s1 = Session::create(
+        app.conn(),
+        NewSession {
+            name: "first",
+            parent_session_id: None,
+        },
+    )
+    .unwrap();
     let s2 = Session::create(
         app.conn(),
-        "this session name is definitely longer than thirty columns",
+        NewSession {
+            name: "this session name is definitely longer than thirty columns",
+            parent_session_id: None,
+        },
     )
     .unwrap();
     app.process_command("/s ls").await.unwrap();
@@ -683,7 +693,7 @@ async fn test_app_session_new() {
 #[tokio::test]
 async fn test_app_session_switch() {
     use crate::item::{Item, ItemContent, NewItem};
-    use crate::session::{Session, Turn, TurnType};
+    use crate::session::{NewSession, Session, Turn, TurnType};
 
     let mut app = App::new().unwrap();
 
@@ -693,7 +703,14 @@ async fn test_app_session_switch() {
     app.switch_model(provider, model).unwrap();
 
     // Fake completed session with a prompt and a response.
-    let session = Session::create(app.conn(), "restored").unwrap();
+    let session = Session::create(
+        app.conn(),
+        NewSession {
+            name: "restored",
+            parent_session_id: None,
+        },
+    )
+    .unwrap();
     let turn = Turn::create(app.conn(), session.id, TurnType::User, None, None, None)
         .expect("create turn");
     for content in [
@@ -765,6 +782,56 @@ async fn test_app_session_switch_missing() {
     let mut canvas = app.make_canvas();
     app.draw(&mut canvas);
     assert_eq!(render_canvas(&mut canvas), EXPECTED_INITIAL_FRAME);
+}
+
+#[tokio::test]
+async fn test_app_session_subsession() {
+    use crate::session::{NewSession, Session};
+
+    let mut app = App::new().unwrap();
+
+    let parent = Session::create(
+        app.conn(),
+        NewSession {
+            name: "parent",
+            parent_session_id: None,
+        },
+    )
+    .unwrap();
+    let child = Session::create(
+        app.conn(),
+        NewSession {
+            name: "child",
+            parent_session_id: Some(parent.id),
+        },
+    )
+    .unwrap();
+
+    assert!(!parent.is_subsession());
+    assert!(child.is_subsession());
+
+    assert!(app.process_command(&format!("/session switch {}", child.id)).await.is_err());
+    assert_eq!(app.query("/session").unwrap(), json!(null));
+    let mut canvas = app.make_canvas();
+    app.draw(&mut canvas);
+    assert_eq!(render_canvas(&mut canvas), EXPECTED_INITIAL_FRAME);
+
+    let sessions = Session::all(app.conn()).unwrap();
+    assert_eq!(
+        sessions.iter().map(|s| s.id).collect::<Vec<_>>(),
+        [parent.id]
+    );
+    let date = parent.created_at.format("%Y-%m-%d %H:%M");
+    app.process_command("/session ls").await.unwrap();
+    assert_eq!(
+        last_content(&app),
+        format!("  {:>4}  {:<30}  {}\n", parent.id, "parent", date),
+    );
+
+    app.process_command(&format!("/session switch {}", parent.id))
+        .await
+        .unwrap();
+    assert_eq!(app.query("/session/id").unwrap(), json!(parent.id));
 }
 
 #[tokio::test]

@@ -1,0 +1,1 @@
+ALTER TABLE session ADD COLUMN parent_session_id INTEGER REFERENCES session (id) ON DELETE CASCADE;
