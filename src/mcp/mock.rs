@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -20,6 +18,7 @@ pub(crate) struct MockTransport {
 }
 
 impl MockTransport {
+    #[allow(dead_code)]
     pub(crate) fn new(
         responses: UnboundedReceiver<Result<ResponseBody, TransportError>>,
         requests: UnboundedSender<Request>,
