@@ -39,6 +39,8 @@ pub struct TaskContext {
     cwd: Arc<Cwd>,
     dirs: Arc<Dirs>,
     config: Arc<Config>,
+    #[cfg(test)]
+    mock_transport: Option<crate::mcp::mock::MockTransport>,
 }
 
 impl TaskContext {
@@ -53,6 +55,7 @@ impl TaskContext {
         cwd: Arc<Cwd>,
         dirs: Arc<Dirs>,
         config: Arc<Config>,
+        #[cfg(test)] mock_transport: Option<crate::mcp::mock::MockTransport>,
     ) -> Self {
         Self {
             tid_counter,
@@ -64,6 +67,8 @@ impl TaskContext {
             cwd,
             dirs,
             config,
+            #[cfg(test)]
+            mock_transport,
         }
     }
 
@@ -102,6 +107,11 @@ impl TaskContext {
         &self.config
     }
 
+    #[cfg(test)]
+    pub(crate) fn mock_transport(&self) -> Option<&crate::mcp::mock::MockTransport> {
+        self.mock_transport.as_ref()
+    }
+
     /// Creates a child context derived from this context
     pub fn fork(&self, cancel: CancellationToken) -> Self {
         Self {
@@ -114,6 +124,8 @@ impl TaskContext {
             cwd: Arc::clone(&self.cwd),
             dirs: Arc::clone(&self.dirs),
             config: Arc::clone(&self.config),
+            #[cfg(test)]
+            mock_transport: self.mock_transport.clone(),
         }
     }
 

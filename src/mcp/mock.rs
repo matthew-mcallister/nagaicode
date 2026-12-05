@@ -12,11 +12,11 @@ use crate::mcp::transport::{
     Transport, TransportError as TransportError, TransportErrorKind, TransportRequest,
 };
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct MockTransport {
     responses: Arc<Mutex<UnboundedReceiver<Result<ResponseBody, TransportError>>>>,
     requests: UnboundedSender<Request>,
-    request_id: AtomicU64,
+    request_id: Arc<AtomicU64>,
 }
 
 impl MockTransport {
@@ -27,7 +27,7 @@ impl MockTransport {
         Self {
             responses: Arc::new(Mutex::new(responses)),
             requests,
-            request_id: AtomicU64::new(1),
+            request_id: Arc::new(AtomicU64::new(1)),
         }
     }
 

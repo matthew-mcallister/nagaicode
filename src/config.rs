@@ -135,6 +135,8 @@ pub(crate) struct McpConfig {
 pub(crate) enum McpServerConfigType {
     Stdio,
     Http { url: Url },
+    #[cfg(test)]
+    Mock,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

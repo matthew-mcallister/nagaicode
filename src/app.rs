@@ -109,6 +109,8 @@ pub(crate) struct Environment {
     pub(crate) terminal: DefaultTerminal,
     pub(crate) client: DefaultClient,
     pub(crate) dirs: Dirs,
+    #[cfg(test)]
+    pub(crate) mock_transport: Option<crate::mcp::mock::MockTransport>,
 }
 
 impl Environment {
@@ -117,6 +119,8 @@ impl Environment {
             terminal: DefaultTerminal::default(),
             client: DefaultClient::default(),
             dirs: Dirs::new()?,
+            #[cfg(test)]
+            mock_transport: None,
         })
     }
 
@@ -160,6 +164,8 @@ pub struct App {
     current_task: Option<TaskHandle<()>>,
     cwd: Arc<Cwd>,
     command_history: CommandHistory,
+    #[cfg(test)]
+    mock_transport: Option<crate::mcp::mock::MockTransport>,
 }
 
 impl App {
@@ -173,6 +179,8 @@ impl App {
             terminal,
             client,
             dirs,
+            #[cfg(test)]
+            mock_transport,
         } = env;
         crate::logging::init_logging(&dirs);
         let config = Arc::new(Config::load(&dirs)?);
@@ -215,6 +223,8 @@ impl App {
             current_task: None,
             cwd,
             command_history,
+            #[cfg(test)]
+            mock_transport,
         })
     }
 
@@ -585,6 +595,8 @@ impl App {
             Arc::clone(&self.cwd),
             Arc::clone(&self.dirs),
             Arc::clone(&self.config),
+            #[cfg(test)]
+            self.mock_transport.clone(),
         )
     }
 

@@ -231,68 +231,83 @@ impl DataQuery for McpTool {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::time::Duration;
 
     use serde_json::Map;
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
     use super::*;
-    use crate::config::{McpServerConfig, McpServerConfigType};
+    use crate::app::{App, Environment};
+    use crate::config::{
+        AgentConfig, Config, McpConfig, McpServerConfig, McpServerConfigType,
+    };
+    use crate::item::ToolOutput;
     use crate::mcp::json_rpc::{Error, Request, ResponseBody};
     use crate::mcp::mock::MockTransport;
-    use crate::mcp::transport::{
-        TransportError as TransportError, TransportErrorKind, TransportRequest,
-    };
-    use crate::request::DefaultClient;
+    use crate::mcp::transport::TransportError;
 
-    fn call_info<'a>(
-        client: &'a DefaultClient,
-        input: &'a Value,
-    ) -> ToolCallInfo<'a> {
-        ToolCallInfo {
-            session_id: 1,
-            cwd: Path::new(""),
-            client,
-            tool_name: "echo",
-            input,
+    struct MockApp {
+        app: App,
+        responses: UnboundedSender<Result<ResponseBody, TransportError>>,
+        requests: UnboundedReceiver<Request>,
+    }
+
+    impl MockApp {
+        fn respond(&self, response: ResponseBody) {
+            self.responses.send(Ok(response)).unwrap();
+        }
+
+        async fn next_request(&mut self) -> Request {
+            self.requests.recv().await.unwrap()
         }
     }
 
-    fn mock_server() -> (
-        McpServer,
-        UnboundedSender<Result<ResponseBody, TransportError>>,
-        UnboundedReceiver<Request>,
-    ) {
-        let (request_sender, request_receiver) = unbounded_channel();
-        let (response_sender, response_receiver) = unbounded_channel();
-        let config = McpServerConfig {
-            name: "mock".to_owned(),
-            type_: McpServerConfigType::Stdio,
-            enabled: true,
-            command: Vec::new(),
-            include: None,
-            exclude: Vec::new(),
-        };
-        let server = McpServer {
-            config,
-            transport: Box::new(MockTransport::new(response_receiver, request_sender)),
-            timeout: Duration::from_millis(100),
-            tool_timeout: Duration::from_millis(100),
-        };
-        (server, response_sender, request_receiver)
+    async fn mock_app(tools: Vec<McpToolDef>) -> MockApp {
+        let (responses, response_receiver) = unbounded_channel();
+        let (request_sender, mut requests) = unbounded_channel();
+        let transport = MockTransport::new(response_receiver, request_sender);
+
+        // Handshake responses, consumed in request order by the transport.
+        responses.send(Ok(ResponseBody::Result(json!({})))).unwrap();
+        responses.send(Ok(ResponseBody::Result(json!({ "tools": tools })))).unwrap();
+
+        let mut env = Environment::new().unwrap();
+        env.write_config(&Config {
+            agent: AgentConfig {
+                tool_timeout: 0.1,
+                ..Default::default()
+            },
+            mcp: McpConfig {
+                server: vec![McpServerConfig {
+                    name: "mock".to_owned(),
+                    type_: McpServerConfigType::Mock,
+                    enabled: true,
+                    command: Vec::new(),
+                    include: None,
+                    exclude: Vec::new(),
+                }],
+            },
+        }).unwrap();
+        env.mock_transport = Some(transport);
+        let mut app = App::with_environment(env).unwrap();
+        app.spawn_register_mcp_servers().join().await.unwrap().unwrap();
+
+        assert_eq!(requests.recv().await.unwrap().method.as_ref(), "initialize");
+        assert_eq!(
+            requests.recv().await.unwrap().method.as_ref(),
+            "notifications/initialized",
+        );
+        assert_eq!(requests.recv().await.unwrap().method.as_ref(), "tools/list");
+
+        MockApp { app, responses, requests }
     }
 
-    fn mock_tool(server: McpServer) -> McpTool {
-        McpTool {
-            server: Arc::new(server),
-            def: McpToolDef {
-                name: "echo".to_owned(),
-                title: None,
-                description: None,
-                input_schema: json!({ "type": "object" }),
-                output_schema: None,
-            },
-            timeout: Duration::from_millis(100),
+    fn echo_def() -> McpToolDef {
+        McpToolDef {
+            name: "echo".to_owned(),
+            title: None,
+            description: None,
+            input_schema: json!({ "type": "object" }),
+            output_schema: None,
         }
     }
 
@@ -300,115 +315,63 @@ mod tests {
         value.as_object().cloned().unwrap()
     }
 
-    async fn make_request(
-        server: &McpServer,
-        method: &'static str,
-        params: Map<String, Value>,
-    ) -> Result<ResponseBody, TransportError> {
-        Ok(server.request(TransportRequest {
-            method: method.into(),
-            params,
-            notification: false,
-            timeout: Duration::from_millis(100),
-            retry: false,
-        }).await?.unwrap())
-    }
-
     #[tokio::test]
     async fn test_tool_call() {
-        let (server, responses, mut requests) = mock_server();
-        let tool = mock_tool(server);
+        let mut mock = mock_app(vec![echo_def()]).await;
         let input = json!({ "text": "hello" });
         let result = json!({
             "content": [{ "type": "text", "text": "hello" }],
             "isError": false,
         });
-        responses.send(Ok(ResponseBody::Result(result.clone()))).unwrap();
-        let client = DefaultClient::default();
-        let output = tool
-            .call(call_info(&client, &input))
-            .await
-            .unwrap();
-        assert_eq!(output, result);
-        let request = requests.recv().await.unwrap();
+        mock.respond(ResponseBody::Result(result.clone()));
+        assert_eq!(
+            mock.app.call_tool("echo", &input).await,
+            ToolOutput::Completed { value: result.clone() },
+        );
+        let request = mock.next_request().await;
         assert_eq!(request.method.as_ref(), "tools/call");
         assert_eq!(
             request.params,
-            params(json!({ "name": "echo", "arguments": { "text": "hello" } }))
+            params(json!({ "name": "echo", "arguments": { "text": "hello" } })),
         );
         assert!(request.id.is_some());
     }
 
     #[tokio::test]
     async fn test_tool_call_error() {
-        let (server, responses, mut requests) = mock_server();
-        let tool = mock_tool(server);
-        let input = json!({});
-        responses
-            .send(Ok(ResponseBody::Error(Error {
-                code: -32602,
-                message: "bad params".to_owned(),
-                data: None,
-            })))
-            .unwrap();
-        let client = DefaultClient::default();
-        let error = tool
-            .call(call_info(&client, &input))
-            .await
-            .unwrap_err();
-        assert_eq!(error.to_string(), "code -32602: bad params");
-        let request = requests.recv().await.unwrap();
+        let mut mock = mock_app(vec![echo_def()]).await;
+        mock.respond(ResponseBody::Error(Error {
+            code: -32602,
+            message: "bad params".to_owned(),
+            data: None,
+        }));
+        assert_eq!(
+            mock.app.call_tool("echo", &json!({})).await,
+            ToolOutput::Failed { error: "code -32602: bad params".to_owned() },
+        );
+        let request = mock.next_request().await;
         assert_eq!(request.method.as_ref(), "tools/call");
         assert_eq!(request.params, params(json!({ "name": "echo", "arguments": {} })));
     }
 
     #[tokio::test]
-    async fn test_server_request() {
-        let (server, responses, mut requests) = mock_server();
-
-        responses.send(Ok(ResponseBody::Result(json!({ "tools": [] })))).unwrap();
+    async fn test_tool_timeout() {
+        // No response queued -> timeout
+        let mock = mock_app(vec![echo_def()]).await;
         assert_eq!(
-            make_request(&server, "tools/list", Map::new()).await.unwrap(),
-            ResponseBody::Result(json!({ "tools": [] }))
+            mock.app.call_tool("echo", &json!({})).await,
+            ToolOutput::Failed { error: "mcp request timed out".to_owned() },
         );
-        let request = requests.recv().await.unwrap();
-        assert_eq!(request.method.as_ref(), "tools/list");
-        assert_eq!(request.params, Map::new());
 
-        let response = ResponseBody::Error(Error {
-            code: -32602,
-            message: "bad params".to_owned(),
-            data: None,
-        });
-        responses.send(Ok(response.clone())).unwrap();
+        // Response channel closed -> terminated
+        let mock = mock_app(vec![echo_def()]).await;
+        std::mem::drop(mock.responses);
         assert_eq!(
-            make_request(&server, "tools/call", params(json!({ "name": "echo" }))).await.unwrap(),
-            response,
+            mock.app.call_tool("echo", &json!({})).await,
+            ToolOutput::Failed {
+                error: "mcp server terminated, future requests will fail".to_owned(),
+            },
         );
-        let request = requests.recv().await.unwrap();
-        assert_eq!(request.method.as_ref(), "tools/call");
-        assert_eq!(request.params, params(json!({ "name": "echo" })));
-    }
-
-    #[tokio::test]
-    async fn test_server_timeout() {
-        // No responses on channel -> timeout
-        let (server, responses, mut requests) = mock_server();
-        assert_eq!(
-            make_request(&server, "tools/list", Map::new()).await.unwrap_err().kind(),
-            TransportErrorKind::Timeout,
-        );
-        let request = requests.recv().await.unwrap();
-        assert_eq!(request.method.as_ref(), "tools/list");
-
-        // Channel closed -> terminated
-        std::mem::drop(responses);
-        assert_eq!(
-            make_request(&server, "tools/list", Map::new()).await.unwrap_err().kind(),
-            TransportErrorKind::Terminated,
-        );
-        let request = requests.recv().await.unwrap();
-        assert_eq!(request.method.as_ref(), "tools/list");
     }
 
     /// 1x1 transparent PNG.
@@ -419,14 +382,11 @@ mod tests {
     async fn render_tool_output(
         result: Value,
     ) -> AnyResult<Vec<InterfaceToolOutputContent<'static>>> {
-        let (server, responses, mut requests) = mock_server();
-        let tool = mock_tool(server);
+        let mut mock = mock_app(vec![echo_def()]).await;
         let input = json!({});
-        responses.send(Ok(ResponseBody::Result(result))).unwrap();
-        let client = DefaultClient::default();
-        let output = tool.call(call_info(&client, &input)).await.unwrap();
-        let request = requests.recv().await.unwrap();
-        assert_eq!(request.method.as_ref(), "tools/call");
+        mock.respond(ResponseBody::Result(result));
+        let output = mock.app.call_tool("echo", &input).await.into_result()?;
+        assert_eq!(mock.next_request().await.method.as_ref(), "tools/call");
         McpRenderer.render_to_model(&info(&input, &output)).map(|output| output.content)
     }
 

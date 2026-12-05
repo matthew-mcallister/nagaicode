@@ -121,7 +121,7 @@ pub(crate) struct TransportRequest {
 /// Abstraction around an MCP transport.
 pub(crate) trait Transport: std::fmt::Debug + Send + Sync {
     /// Submits a request to the MCP server.
-    /// 
+    ///
     /// If `notification` is false and the server does not supply a response
     /// body, a protocol error is returned.
     fn request(
@@ -144,5 +144,9 @@ pub(crate) fn make_transport(
             url.clone(),
             &config.command,
         )),
+        #[cfg(test)]
+        McpServerConfigType::Mock => {
+            Box::new(context.mock_transport.as_ref().unwrap().clone())
+        },
     }
 }

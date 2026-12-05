@@ -21,10 +21,13 @@ use crate::tools::ToolRegistry;
 mod http;
 pub mod json_rpc;
 #[cfg(test)]
-mod mock;
+pub(crate) mod mock;
 mod stdio;
 pub(crate) mod tool;
 mod transport;
+
+#[cfg(test)]
+use crate::mcp::mock::MockTransport;
 
 #[derive(Debug)]
 pub(crate) struct McpContext<'a> {
@@ -33,6 +36,8 @@ pub(crate) struct McpContext<'a> {
     pub(crate) tool_registry: &'a ToolRegistry,
     pub(crate) client: &'a DefaultClient,
     pub(crate) timeout: Duration,
+    #[cfg(test)]
+    pub(crate) mock_transport: Option<MockTransport>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -199,6 +204,8 @@ impl Task for RegisterMcpServers {
             tool_registry: context.tool_registry(),
             client: context.client(),
             timeout: TIMEOUT,
+            #[cfg(test)]
+            mock_transport: context.mock_transport().cloned(),
         };
         register_mcp_servers(context).await
     }

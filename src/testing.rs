@@ -114,6 +114,7 @@ pub fn task_context(sender: UnboundedSender<AppEvent>) -> TaskContext {
         Arc::new(crate::cwd::cwd()),
         dirs,
         config,
+        None,
     )
 }
 
