@@ -147,14 +147,14 @@ impl Tool for EditTool {
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
         Box::pin(async move {
-            let args: EditArgs = decode_args(self.name(), info.input)?;
+            let args: EditArgs = decode_args(self.name(), info.input())?;
 
             if args.old_string.is_empty() {
                 return Err(anyhow!("old_string must not be empty"));
             }
 
             let filepath = &args.filepath;
-            let path = info.cwd.join(filepath);
+            let path = info.cwd().join(filepath);
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| anyhow!("{filepath}: {e}"))?;
 

@@ -109,7 +109,7 @@ impl Tool for GlobTool {
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
         Box::pin(async move {
-            let args: GlobArgs = decode_args(self.name(), info.input)?;
+            let args: GlobArgs = decode_args(self.name(), info.input())?;
 
             let config = match args.match_type {
                 GlobMatch::Files => GlobConfig::new()
@@ -130,7 +130,7 @@ impl Tool for GlobTool {
             let rooted = if Path::new(pattern).is_absolute() {
                 pattern.to_owned()
             } else {
-                let mut cwd = info.cwd.to_string_lossy().to_string();
+                let mut cwd = info.cwd().to_string_lossy().to_string();
                 if !cwd.ends_with(std::path::MAIN_SEPARATOR) {
                     cwd.push(std::path::MAIN_SEPARATOR);
                 }
@@ -146,7 +146,7 @@ impl Tool for GlobTool {
             for entry in result.results() {
                 match entry {
                     Ok(entry) => {
-                        let path = display_path(info.cwd, &entry.path);
+                        let path = display_path(info.cwd(), &entry.path);
                         if path.is_empty() {
                             continue;
                         }

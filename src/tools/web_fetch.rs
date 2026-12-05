@@ -183,13 +183,13 @@ impl Tool for WebFetchTool {
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
         Box::pin(async move { 
-            let args: WebFetchArgs = decode_args(self.name(), info.input)?;
+            let args: WebFetchArgs = decode_args(self.name(), info.input())?;
             if args.max_lines < 1 {
                 bail!("max_lines must be at least 1");
             }
             let url = Url::parse(&args.url).map_err(|e| anyhow!("invalid url: {e}"))?;
             let output = self.do_fetch(
-                info.client,
+                info.client(),
                 &url,
                 args.start_line,
                 args.max_lines,

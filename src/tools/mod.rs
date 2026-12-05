@@ -18,6 +18,7 @@ use crate::item::{
 use crate::mcp::tool::McpRenderer;
 use crate::query::{DataQuery, QueryError, QueryField};
 use crate::request::DefaultClient;
+use crate::task::TaskContext;
 use crate::ui::render_item::{ErrorRenderItem, SystemRenderItem, RenderItem};
 
 pub mod edit;
@@ -128,11 +129,31 @@ pub struct ToolCreateArgs;
 
 #[derive(Debug)]
 pub struct ToolCallInfo<'a> {
-    pub session_id: i32,
-    pub cwd: &'a Path,
-    pub client: &'a DefaultClient,
-    pub tool_name: &'a str,
-    pub input: &'a Value,
+    context: &'a TaskContext,
+    tool_name: &'a str,
+    input: &'a Value,
+}
+
+impl<'a> ToolCallInfo<'a> {
+    pub fn new(name: &'a str, input: &'a Value, context: &'a TaskContext) -> Self {
+        Self { context, tool_name: name, input }
+    }
+
+    pub fn tool_name(&self) -> &str {
+        self.tool_name
+    }
+
+    pub fn input(&self) -> &Value {
+        self.input
+    }
+
+    pub fn cwd(&self) -> &Path {
+        self.context.cwd()
+    }
+
+    pub fn client(&self) -> &DefaultClient {
+        self.context.client()
+    }
 }
 
 /// Decodes a tool's typed arguments. Extra fields are ignored.
@@ -234,16 +255,16 @@ impl ToolRegistry {
     /// Invokes the tool named by a tool call item. Handles all possible
     /// errors. Makes no DB queries.
     pub async fn call(&self, info: ToolCallInfo<'_>) -> ToolCompletion {
-        let tool = self.tools.read().unwrap().get(info.tool_name).cloned();
+        let tool = self.tools.read().unwrap().get(info.tool_name()).cloned();
         let Some(tool) = tool else {
             return ToolCompletion {
                 renderer: UNKNOWN_RENDERER.name().to_owned(),
                 output: ToolOutput::Failed {
-                    error: format!("no such tool '{}'", info.tool_name),
+                    error: format!("no such tool '{}'", info.tool_name()),
                 },
             };
         };
-        trace!("calling tool: '{}'", info.tool_name);
+        trace!("calling tool: '{}'", info.tool_name());
         let renderer = tool.renderer().to_owned();
         let output = match tool.call(info).await {
             Ok(value) => ToolOutput::Completed { value },

@@ -29,6 +29,7 @@ pub enum TaskError {
 /// Handle passed to a running task.
 // TODO: Should probably expose some of these fields directly instead of hiding
 // behind methods to deal with conflicting borrows
+#[derive(Debug)]
 pub struct TaskContext {
     tid_counter: Arc<AtomicU64>,
     cancel: CancellationToken,

@@ -93,9 +93,9 @@ impl Tool for ShTool {
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
         Box::pin(async move {
-            let args: ShArgs = decode_args(self.name(), info.input)?;
+            let args: ShArgs = decode_args(self.name(), info.input())?;
             let output = shell::command(&args.command)
-                .current_dir(info.cwd)
+                .current_dir(info.cwd())
                 .output()
                 .await
                 .map_err(|e| anyhow!("failed to run '{}': {e}", shell::program()))?;

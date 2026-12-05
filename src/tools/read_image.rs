@@ -94,8 +94,8 @@ impl Tool for ReadImageTool {
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
         Box::pin(async move {
-            let args: ReadImageArgs = decode_args(self.name(), info.input)?;
-            let path = info.cwd.join(&args.filepath);
+            let args: ReadImageArgs = decode_args(self.name(), info.input())?;
+            let path = info.cwd().join(&args.filepath);
 
             let len = fs::metadata(&path)?.len();
             if len > MAX_IMAGE_BYTES {

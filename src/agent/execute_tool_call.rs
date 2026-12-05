@@ -19,13 +19,7 @@ impl ExecuteToolCall {
         let tc = self.item.content.as_tool_call().unwrap().clone();
         let completion = context
             .tool_registry()
-            .call(ToolCallInfo {
-                session_id: self.item.session_id,
-                cwd: context.cwd(),
-                client: context.client(),
-                tool_name: &tc.tool_name,
-                input: &tc.args,
-            })
+            .call(ToolCallInfo::new(&tc.tool_name, &tc.args, context))
             .await;
 
         let new_item = context.db_connection()?.transaction(|cxn| -> AnyResult<_> {

@@ -203,7 +203,7 @@ impl Tool for McpTool {
         Box::pin(async move {
             let response = self.server.call_tool(
                 &self.def.name,
-                info.input.clone(),
+                info.input().clone(),
                 self.timeout,
             ).await?;
             match response {

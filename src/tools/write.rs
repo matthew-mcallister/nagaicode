@@ -82,9 +82,9 @@ impl Tool for WriteTool {
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
         Box::pin(async move {
-            let args: WriteArgs = decode_args(self.name(), info.input)?;
+            let args: WriteArgs = decode_args(self.name(), info.input())?;
 
-            let path = info.cwd.join(&args.filepath);
+            let path = info.cwd().join(&args.filepath);
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 std::fs::create_dir_all(parent)?;
             }

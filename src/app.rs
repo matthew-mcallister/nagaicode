@@ -254,14 +254,9 @@ impl App {
         tool_name: &str,
         input: &serde_json::Value,
     ) -> crate::item::ToolOutput {
+        let context = self.context();
         self.tool_registry
-            .call(crate::tools::ToolCallInfo {
-                session_id: self.session.as_ref().map_or(0, |session| session.id),
-                cwd: &self.cwd,
-                client: &self.client,
-                tool_name,
-                input,
-            })
+            .call(crate::tools::ToolCallInfo::new(tool_name, input, &context))
             .await
             .output
     }

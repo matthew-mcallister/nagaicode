@@ -94,12 +94,12 @@ impl Tool for ReadTool {
         info: ToolCallInfo<'a>,
     ) -> BoxFuture<'a, AnyResult<Value>> {
         Box::pin(async move {
-            let args: ReadArgs = decode_args(self.name(), info.input)?;
+            let args: ReadArgs = decode_args(self.name(), info.input())?;
             if args.max_lines < 1 {
                 bail!("max_lines must be at least 1");
             }
 
-            let path = info.cwd.join(&args.filepath);
+            let path = info.cwd().join(&args.filepath);
             let file = File::open(&path)?;
             let reader = BufReader::new(file);
 
