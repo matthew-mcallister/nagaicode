@@ -67,9 +67,9 @@ impl McpClient {
             Ok(None)
         }
     }
-    
+
     /// Make a request to the MCP server.
-    /// 
+    ///
     /// If `retry` is true, then the request will be retried with
     /// backoff until the timeout is reached, even if the request fails.
     async fn request(
@@ -248,20 +248,13 @@ impl Transport for HttpTransport {
 #[cfg(test)]
 mod tests {
     use std::net::{Ipv4Addr, TcpListener};
-    use std::path::Path;
-    use std::time::Duration;
 
     use serde_json::json;
-    use url::Url;
 
-    use crate::config::{AgentConfig, Config, McpConfig, McpServerConfig, McpServerConfigType};
-    use crate::cwd::Cwd;
+    use crate::app::{App, Environment};
     use crate::item::ToolOutput;
-    use crate::mcp::json_rpc::ResponseBody;
-    use crate::mcp::{McpContext, McpServer, register_mcp_servers};
     use crate::request::DefaultClient;
     use crate::testing::toy_mcp_bin;
-    use crate::tools::{ToolCallInfo, ToolCreateArgs, ToolRegistry};
 
     fn free_port() -> u16 {
         TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -271,134 +264,68 @@ mod tests {
             .port()
     }
 
-    fn server_command(port: u16) -> Vec<String> {
-        vec![toy_mcp_bin().to_owned(), "http".to_owned(), port.to_string()]
+    fn toy_config(port: u16) -> String {
+        format!(
+            r#"
+            [[mcp.server]]
+            name = "toy_mcp"
+            type = "http"
+            url = "http://127.0.0.1:{port}/mcp"
+            command = [{bin:?}, "http", "{port}"]
+            enabled = true
+            "#,
+            bin = toy_mcp_bin(),
+        )
     }
 
-    fn toy_server_config() -> McpServerConfig {
+    async fn toy_app() -> App {
         let port = free_port();
-        McpServerConfig {
-            name: "toy_mcp".to_owned(),
-            type_: McpServerConfigType::Http {
-                url: Url::parse(&format!("http://127.0.0.1:{port}/mcp")).unwrap(),
-            },
-            enabled: true,
-            command: server_command(port),
-            include: None,
-            exclude: Vec::new(),
-        }
-    }
-
-    async fn toy_server() -> McpServer {
-        let config = Config::default();
-        let client = DefaultClient::real();
-        let tool_registry = ToolRegistry::new(&ToolCreateArgs);
-        let context = McpContext {
-            cwd: Path::new(env!("CARGO_MANIFEST_DIR")),
-            config: &config,
-            tool_registry: &tool_registry,
-            client: &client,
-            timeout: Duration::from_secs(3),
-            tool_timeout: Duration::from_secs(3),
-        };
-        let server = McpServer::from_config(&context, toy_server_config());
-        server.list_tools().await.unwrap();
-        server
-    }
-
-    async fn register_tools(cwd: &Path) -> ToolRegistry {
-        let config = Config {
-            agent: AgentConfig::default(),
-            mcp: McpConfig {
-                server: vec![toy_server_config()],
-            },
-        };
-        let tool_registry = ToolRegistry::new(&ToolCreateArgs);
-        let client = DefaultClient::real();
-        register_mcp_servers(McpContext {
-            cwd,
-            config: &config,
-            tool_registry: &tool_registry,
-            client: &client,
-            timeout: Duration::from_secs(3),
-            tool_timeout: Duration::from_secs(3),
-        }).await;
-        tool_registry
+        let mut env = Environment::new().unwrap();
+        env.write_config(&toy_config(port)).unwrap();
+        env.client = DefaultClient::real();
+        let mut app = App::with_environment(env).unwrap();
+        app.spawn_register_mcp_servers().join().await.unwrap().unwrap();
+        app
     }
 
     #[tokio::test]
     async fn test_tools_list() {
-        let server = toy_server().await;
-        let result = server.list_tools().await.unwrap();
-        let mut names: Vec<_> = result.tools.iter().map(|tool| tool.name.as_str()).collect();
+        let app = toy_app().await;
+        let mut names: Vec<_> = app
+            .tool_registry()
+            .list_tools()
+            .iter()
+            .map(|tool| tool.name().to_owned())
+            .collect();
         names.sort();
         assert_eq!(
             names,
-            ["abort", "abort_flaky", "echo", "error", "panic", "stall", "timestamp"],
+            [
+                "abort", "abort_flaky", "echo", "edit", "error", "glob", "panic",
+                "read", "read_image", "sh", "stall", "timestamp", "web_fetch", "write",
+            ],
         );
     }
 
     #[tokio::test]
     async fn test_call_tool() {
-        let server = toy_server().await;
-        let timeout = Duration::from_secs(5);
-
-        let response = server
-            .call_tool("echo", json!({ "foo": "bar" }), timeout)
-            .await
-            .unwrap();
-        let ResponseBody::Result(result) = response else {
-            panic!("unexpected response: {response:?}");
-        };
-        assert_eq!(result["structuredContent"], json!({ "foo": "bar" }));
-
-        let response = server
-            .call_tool("error", json!({ "code": -32000, "message": "boom" }), timeout)
-            .await
-            .unwrap();
-        let ResponseBody::Error(error) = response else {
-            panic!("unexpected response: {response:?}");
-        };
-        assert_eq!(error.code, -32000);
-        assert_eq!(error.message, "boom");
-
-        assert!(server.call_tool("abort", json!({}), timeout).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_mcp_tool() {
-        let cwd_owned = Cwd::new();
-        let cwd: &Path = &*cwd_owned;
-        let tool_registry = register_tools(cwd).await;
-
-        let client = DefaultClient::real();
+        let app = toy_app().await;
 
         let echo_input = json!({ "foo": "bar" });
-        let completion = tool_registry.call(ToolCallInfo {
-            session_id: 1,
-            cwd,
-            client: &client,
-            tool_name: "echo",
-            input: &echo_input,
-        }).await;
-        let value = match completion.output {
-            ToolOutput::Completed { value } => value,
-            output => panic!("unexpected output: {output:?}"),
+        let output = app.call_tool("echo", &echo_input).await;
+        let ToolOutput::Completed { value } = &output else {
+            panic!("unexpected output: {output:?}");
         };
         assert_eq!(value["structuredContent"], json!({ "foo": "bar" }));
 
         let error_input = json!({ "code": -32000, "message": "boom" });
-        let completion = tool_registry.call(ToolCallInfo {
-            session_id: 1,
-            cwd,
-            client: &client,
-            tool_name: "error",
-            input: &error_input,
-        }).await;
-        let error = match completion.output {
-            ToolOutput::Failed { error } => error,
-            output => panic!("unexpected output: {output:?}"),
+        let output = app.call_tool("error", &error_input).await;
+        let ToolOutput::Failed { error } = &output else {
+            panic!("unexpected output: {output:?}");
         };
-        assert_eq!(error, "code -32000: boom");
+        assert_eq!(error.as_str(), "code -32000: boom");
+
+        let output = app.call_tool("abort", &json!({})).await;
+        assert!(matches!(output, ToolOutput::Failed { .. }));
     }
 }

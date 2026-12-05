@@ -71,6 +71,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_tool_timeout() -> f64 {
+    120.0
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub(crate) struct Config {
     #[serde(default)]
@@ -89,6 +93,10 @@ impl Config {
         };
         let config: Self = toml::from_str(&text)?;
 
+        if std::time::Duration::try_from_secs_f64(config.agent.tool_timeout).is_err() {
+            anyhow::bail!("agent.tool_timeout must be a finite, non-negative number");
+        }
+
         for (index, server) in config.mcp.server.iter().enumerate() {
             if matches!(server.type_, McpServerConfigType::Stdio) && server.command.is_empty() {
                 anyhow::bail!("mcp.server[{index}]: stdio server requires a non-empty `command`");
@@ -99,16 +107,19 @@ impl Config {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub(crate) struct AgentConfig {
     #[serde(default = "default_true")]
     pub(crate) parallel_tool_calls: bool,
+    #[serde(default = "default_tool_timeout")]
+    pub(crate) tool_timeout: f64,
 }
 
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             parallel_tool_calls: default_true(),
+            tool_timeout: default_tool_timeout(),
         }
     }
 }
@@ -153,6 +164,7 @@ mod tests {
             r#"
                 [agent]
                 parallel_tool_calls = false
+                tool_timeout = 1.5
 
                 [[mcp.server]]
                 name = "stdio"
@@ -172,6 +184,7 @@ mod tests {
         let config = Config::load(&dirs).unwrap();
 
         assert!(!config.agent.parallel_tool_calls);
+        assert_eq!(config.agent.tool_timeout, 1.5);
         assert_eq!(config.mcp.server.len(), 2);
 
         let mcp = &config.mcp.server[0];
@@ -196,6 +209,7 @@ mod tests {
         let dirs = Dirs::new().unwrap();
         let config = Config::load(&dirs).unwrap();
         assert!(config.agent.parallel_tool_calls);
+        assert_eq!(config.agent.tool_timeout, 120.0);
         assert!(config.mcp.server.is_empty());
     }
 }

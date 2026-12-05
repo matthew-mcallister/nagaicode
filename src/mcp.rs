@@ -33,7 +33,6 @@ pub(crate) struct McpContext<'a> {
     pub(crate) tool_registry: &'a ToolRegistry,
     pub(crate) client: &'a DefaultClient,
     pub(crate) timeout: Duration,
-    pub(crate) tool_timeout: Duration,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,7 +63,7 @@ impl McpServer {
             transport: make_transport(context, &config),
             config,
             timeout: context.timeout,
-            tool_timeout: context.tool_timeout,
+            tool_timeout: Duration::from_secs_f64(context.config.agent.tool_timeout),
         }
     }
 
@@ -177,9 +176,8 @@ pub(crate) async fn register_mcp_servers(context: McpContext<'_>) {
     }
 }
 
-// TODO: Make tool timeout configurable, probably both globally and per-server
+// TODO: Make tool timeout configurable per-server
 const TIMEOUT: Duration = Duration::from_secs(30);
-const TOOL_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Background task that registers tools from configured MCP servers.
 #[derive(Debug)]
@@ -201,7 +199,6 @@ impl Task for RegisterMcpServers {
             tool_registry: context.tool_registry(),
             client: context.client(),
             timeout: TIMEOUT,
-            tool_timeout: TOOL_TIMEOUT,
         };
         register_mcp_servers(context).await
     }

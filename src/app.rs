@@ -407,8 +407,8 @@ impl App {
     }
 
     /// Spawns a background task to register tools from configured MCP servers.
-    pub fn spawn_register_mcp_servers(&mut self) {
-        self.spawn_background(RegisterMcpServers::new());
+    pub fn spawn_register_mcp_servers(&mut self) -> TaskHandle<()> {
+        self.spawn_background(RegisterMcpServers::new())
     }
 
     async fn run_event_loop(&mut self) -> AnyResult<()> {
