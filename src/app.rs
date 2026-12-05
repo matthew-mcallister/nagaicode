@@ -254,9 +254,21 @@ impl App {
         tool_name: &str,
         input: &serde_json::Value,
     ) -> crate::item::ToolOutput {
+        use crate::agent::AgentContext;
+        use crate::tools::ToolCallInfo;
+
         let context = self.context();
+        let agent = if let Some((provider, model)) = self.selected_model.as_ref()
+            && let Some(session) = self.session.as_ref()
+        {
+            Some(AgentContext::new(
+                session.clone(),
+                provider.clone(),
+                model.clone(),
+            ))
+        } else { None };
         self.tool_registry
-            .call(crate::tools::ToolCallInfo::new(tool_name, input, &context))
+            .call(ToolCallInfo::new(tool_name, input, &context, agent.as_ref()))
             .await
             .output
     }

@@ -1,5 +1,6 @@
 use diesel::Connection;
 
+use crate::agent::AgentContext;
 use crate::app::AppEvent;
 use crate::error::AnyResult;
 use crate::item::{Item, ItemContent, NewItem, ToolOutputContent};
@@ -7,19 +8,20 @@ use crate::task::{Task, TaskContext};
 use crate::tools::ToolCallInfo;
 
 pub struct ExecuteToolCall {
+    agent: Option<AgentContext>,
     item: Item,
 }
 
 impl ExecuteToolCall {
-    pub fn new(item: Item) -> Self {
-        Self { item }
+    pub fn new(item: Item, agent: Option<AgentContext>) -> Self {
+        Self { agent, item }
     }
 
     async fn process(mut self, context: &mut TaskContext) -> AnyResult<()> {
         let tc = self.item.content.as_tool_call().unwrap().clone();
         let completion = context
             .tool_registry()
-            .call(ToolCallInfo::new(&tc.tool_name, &tc.args, context))
+            .call(ToolCallInfo::new(&tc.tool_name, &tc.args, context, self.agent.as_ref()))
             .await;
 
         let new_item = context.db_connection()?.transaction(|cxn| -> AnyResult<_> {
@@ -84,7 +86,7 @@ mod tests {
 
         let mut context = app.context();
         for item in [stdout_call, failing_call, bad_args_call, unknown_call] {
-            ExecuteToolCall::new(item).run(&mut context).await.unwrap();
+            ExecuteToolCall::new(item, None).run(&mut context).await.unwrap();
         }
 
         let items = Item::list_by_session(&mut conn, session.id).unwrap();
@@ -145,7 +147,7 @@ mod tests {
         let call = tool_call(&mut conn, &turn, "no_such_tool", "call5", json!({}), None);
 
         let mut context = app.context();
-        ExecuteToolCall::new(call).run(&mut context).await.unwrap();
+        ExecuteToolCall::new(call, None).run(&mut context).await.unwrap();
 
         let events = app.drain_events();
         let AppEvent::ItemCreated { item } = &events[0] else {

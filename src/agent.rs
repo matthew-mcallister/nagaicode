@@ -15,6 +15,32 @@ mod create_prompt;
 mod execute_tool_call;
 mod stream_response;
 
+/// Context which is passed down to tool calls and other subtasks.
+#[derive(Debug)]
+pub(crate) struct AgentContext {
+    session: Session,
+    provider: Provider,
+    model: Model,
+}
+
+impl AgentContext {
+    pub(crate) fn new(session: Session, provider: Provider, model: Model) -> Self {
+        Self { session, provider, model }
+    }
+
+    pub(crate) fn session(&self) -> &Session {
+        &self.session
+    }
+
+    pub(crate) fn provider(&self) -> &Provider {
+        &self.provider
+    }
+
+    pub(crate) fn model(&self) -> &Model {
+        &self.model
+    }
+}
+
 pub struct Agent {
     pub session: Session,
     pub provider: Provider,
@@ -34,6 +60,14 @@ impl Agent {
             provider,
             model,
             prompt,
+        }
+    }
+
+    pub fn context(&self) -> AgentContext {
+        AgentContext {
+            session: self.session.clone(),
+            provider: self.provider.clone(),
+            model: self.model.clone(),
         }
     }
 
@@ -65,7 +99,7 @@ impl Agent {
                     tool_calls
                         .into_iter()
                         .map(|tool_call| {
-                            context.subtask(ExecuteToolCall::new(tool_call))
+                            context.subtask(ExecuteToolCall::new(tool_call, Some(self.context())))
                         }),
                 )
                 .await;
@@ -74,7 +108,7 @@ impl Agent {
                 }
             } else {
                 for tool_call in tool_calls {
-                    context.subtask(ExecuteToolCall::new(tool_call)).await?;
+                    context.subtask(ExecuteToolCall::new(tool_call, Some(self.context()))).await?;
                 }
             }
         }

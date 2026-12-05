@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::agent::AgentContext;
 use crate::error::AnyResult;
 use crate::interface::{ToolInfo, ToolOutputContent as InterfaceToolOutputContent};
 use crate::item::{
@@ -130,13 +131,19 @@ pub struct ToolCreateArgs;
 #[derive(Debug)]
 pub struct ToolCallInfo<'a> {
     context: &'a TaskContext,
+    agent: Option<&'a AgentContext>,
     tool_name: &'a str,
     input: &'a Value,
 }
 
 impl<'a> ToolCallInfo<'a> {
-    pub fn new(name: &'a str, input: &'a Value, context: &'a TaskContext) -> Self {
-        Self { context, tool_name: name, input }
+    pub fn new(
+        name: &'a str,
+        input: &'a Value,
+        context: &'a TaskContext,
+        agent: Option<&'a AgentContext>,
+    ) -> Self {
+        Self { context, tool_name: name, input, agent }
     }
 
     pub fn tool_name(&self) -> &str {
