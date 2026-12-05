@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::error::AnyResult;
@@ -75,7 +75,7 @@ fn default_tool_timeout() -> f64 {
     120.0
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(crate) struct Config {
     #[serde(default)]
     pub(crate) agent: AgentConfig,
@@ -107,7 +107,7 @@ impl Config {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct AgentConfig {
     #[serde(default = "default_true")]
     pub(crate) parallel_tool_calls: bool,
@@ -124,20 +124,20 @@ impl Default for AgentConfig {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct McpConfig {
     #[serde(rename = "server", default)]
     pub(crate) server: Vec<McpServerConfig>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub(crate) enum McpServerConfigType {
     Stdio,
     Http { url: Url },
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct McpServerConfig {
     pub(crate) name: String,
     #[serde(flatten)]

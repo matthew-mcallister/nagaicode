@@ -398,23 +398,27 @@ mod tests {
     use serde_json::json;
 
     use crate::app::{App, Environment};
+    use crate::config::{AgentConfig, Config, McpConfig, McpServerConfig, McpServerConfigType};
     use crate::item::ToolOutput;
     use crate::testing::toy_mcp_bin;
 
-    fn toy_config(tool_timeout: f64) -> String {
-        format!(
-            r#"
-            [agent]
-            tool_timeout = {tool_timeout}
-
-            [[mcp.server]]
-            name = "toy_mcp"
-            type = "stdio"
-            command = [{bin:?}, "stdio"]
-            enabled = true
-            "#,
-            bin = toy_mcp_bin(),
-        )
+    fn toy_config(tool_timeout: f64) -> Config {
+        Config {
+            agent: AgentConfig {
+                tool_timeout,
+                ..Default::default()
+            },
+            mcp: McpConfig {
+                server: vec![McpServerConfig {
+                    name: "toy_mcp".to_owned(),
+                    type_: McpServerConfigType::Stdio,
+                    enabled: true,
+                    command: vec![toy_mcp_bin().to_owned(), "stdio".to_owned()],
+                    include: None,
+                    exclude: vec![],
+                }],
+            },
+        }
     }
 
     async fn toy_app(tool_timeout: f64) -> App {

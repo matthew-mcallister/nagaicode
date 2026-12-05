@@ -252,6 +252,7 @@ mod tests {
     use serde_json::json;
 
     use crate::app::{App, Environment};
+    use crate::config::{Config, McpConfig, McpServerConfig, McpServerConfigType};
     use crate::item::ToolOutput;
     use crate::request::DefaultClient;
     use crate::testing::toy_mcp_bin;
@@ -264,18 +265,26 @@ mod tests {
             .port()
     }
 
-    fn toy_config(port: u16) -> String {
-        format!(
-            r#"
-            [[mcp.server]]
-            name = "toy_mcp"
-            type = "http"
-            url = "http://127.0.0.1:{port}/mcp"
-            command = [{bin:?}, "http", "{port}"]
-            enabled = true
-            "#,
-            bin = toy_mcp_bin(),
-        )
+    fn toy_config(port: u16) -> Config {
+        Config {
+            mcp: McpConfig {
+                server: vec![McpServerConfig {
+                    name: "toy_mcp".to_owned(),
+                    type_: McpServerConfigType::Http {
+                        url: format!("http://127.0.0.1:{port}/mcp").parse().unwrap(),
+                    },
+                    enabled: true,
+                    command: vec![
+                        toy_mcp_bin().to_owned(),
+                        "http".to_owned(),
+                        port.to_string(),
+                    ],
+                    include: None,
+                    exclude: vec![],
+                }],
+            },
+            ..Default::default()
+        }
     }
 
     async fn toy_app() -> App {

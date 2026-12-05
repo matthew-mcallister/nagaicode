@@ -121,7 +121,8 @@ impl Environment {
     }
 
     #[cfg(test)]
-    pub(crate) fn write_config(&mut self, content: &str) -> AnyResult<()> {
+    pub(crate) fn write_config(&mut self, config: &Config) -> AnyResult<()> {
+        let content = toml::to_string(config)?;
         std::fs::write(
             self.dirs.data().join(crate::config::CONFIG_FILE_NAME),
             content,
@@ -880,21 +881,28 @@ pub async fn run() -> AnyResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use crate::config::McpServerConfigType;
+    use crate::config::{McpConfig, McpServerConfig, McpServerConfigType};
 
     use super::*;
 
     #[test]
     fn test_write_config() {
         let mut env = Environment::new().unwrap();
-        env.write_config(
-            r#"
-            [[mcp.server]]
-            name = "http"
-            type = "http"
-            url = "http://localhost:1234"
-            "#,
-        ).unwrap();
+        env.write_config(&Config {
+            mcp: McpConfig {
+                server: vec![McpServerConfig {
+                    name: "http".to_owned(),
+                    type_: McpServerConfigType::Http {
+                        url: "http://localhost:1234".parse().unwrap(),
+                    },
+                    enabled: false,
+                    command: vec![],
+                    include: None,
+                    exclude: vec![],
+                }],
+            },
+            ..Default::default()
+        }).unwrap();
         let config = Config::load(&env.dirs).unwrap();
         assert_eq!(config.mcp.server.len(), 1);
         assert_eq!(config.mcp.server[0].name, "http");

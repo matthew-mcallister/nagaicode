@@ -6,6 +6,7 @@ use reqwest_eventsource::Event as SseEvent;
 use serde_json::json;
 
 use crate::app::{App, Environment};
+use crate::config::{AgentConfig, Config};
 use crate::interface::InterfaceId;
 use crate::model::Model;
 use crate::provider::Provider;
@@ -725,7 +726,13 @@ async fn test_agent_parallel_tool_calls() {
 
     for parallel in [false, true] {
         let mut env = Environment::new().unwrap();
-        env.write_config(&format!("[agent]\nparallel_tool_calls = {parallel}\n")).unwrap();
+        env.write_config(&Config {
+            agent: AgentConfig {
+                parallel_tool_calls: parallel,
+                ..Default::default()
+            },
+            ..Default::default()
+        }).unwrap();
         let mut app = App::with_environment(env).unwrap();
 
         let provider = Provider::create(
