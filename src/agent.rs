@@ -5,7 +5,6 @@ use crate::error::AnyResult;
 use crate::item::Item;
 use crate::model::Model;
 use crate::provider::Provider;
-use crate::request::DefaultClient;
 use crate::session::Session;
 use crate::task::{Task, TaskContext};
 use self::create_prompt::CreatePrompt;
@@ -20,7 +19,6 @@ pub struct Agent {
     pub session: Session,
     pub provider: Provider,
     pub model: Model,
-    pub client: DefaultClient,
     pub prompt: String,
 }
 
@@ -29,14 +27,12 @@ impl Agent {
         session: Session,
         provider: Provider,
         model: Model,
-        client: DefaultClient,
         prompt: String,
     ) -> Self {
         Self {
             session,
             provider,
             model,
-            client,
             prompt,
         }
     }
@@ -53,7 +49,6 @@ impl Agent {
                     self.session.clone(),
                     self.provider.clone(),
                     self.model.clone(),
-                    self.client.clone(),
                     turn_id,
                 ))
                 .await?;

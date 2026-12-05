@@ -667,7 +667,6 @@ impl App {
             session,
             provider,
             model,
-            self.client.clone(),
             prompt.to_owned(),
         );
         self.spawn_foreground(agent).await;

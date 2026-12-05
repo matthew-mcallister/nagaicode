@@ -4,7 +4,6 @@ use crate::interface::stream::StreamProcessor;
 use crate::item::Item;
 use crate::model::Model;
 use crate::provider::Provider;
-use crate::request::DefaultClient;
 use crate::session::Session;
 use crate::system_prompt::{SystemPromptContext, build_system_prompt};
 use crate::task::{Task, TaskContext};
@@ -13,7 +12,6 @@ pub struct StreamResponse {
     session: Session,
     provider: Provider,
     model: Model,
-    client: DefaultClient,
 
     turn_id: Option<i32>,
 }
@@ -23,20 +21,18 @@ impl StreamResponse {
         session: Session,
         provider: Provider,
         model: Model,
-        client: DefaultClient,
         turn_id: Option<i32>,
     ) -> Self {
         Self {
             session,
             provider,
             model,
-            client,
             turn_id,
         }
     }
 
     async fn process(self, context: &mut TaskContext) -> AnyResult<(i32, i32)> {
-        let interface = self.provider.create_interface(&self.client)?;
+        let interface = self.provider.create_interface(context.client())?;
 
         let mut conn = context.db_connection()?;
         let history = Item::list_by_session(&mut conn, self.session.id)?;
