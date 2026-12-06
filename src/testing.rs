@@ -6,14 +6,18 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::task::Poll;
 
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use diesel::SqliteConnection;
 use futures::{Stream, pin_mut};
 use serde_json::Value;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::app::AppEvent;
+use crate::app::{App, AppEvent};
 use crate::config::Config;
+use crate::interface::InterfaceId;
+use crate::model::Model;
+use crate::provider::Provider;
 use crate::task::{Task, TaskContext};
 use crate::tools::ToolRegistry;
 use crate::item::{Item, ItemContent, NewItem, ToolCallContent, ToolCompletion, ToolOutput};
@@ -59,6 +63,46 @@ pub fn normalize_json(value: &Value) -> Value {
         ),
         _ => value.clone(),
     }
+}
+
+pub fn init_app(app: &mut App) {
+    let provider = Provider::create(
+        app.conn(),
+        "test",
+        InterfaceId::Openai,
+        "sk-test",
+        Some("https://example.test/v1"),
+    )
+    .unwrap();
+    let model = Model::create(app.conn(), provider.id, "gpt-4").unwrap();
+    app.switch_model(provider, model).unwrap();
+}
+
+pub async fn press(app: &mut App, code: KeyCode) {
+    app.handle_input(Event::Key(KeyEvent::from(code))).await;
+}
+
+pub async fn type_text(app: &mut App, text: &str) {
+    for c in text.chars() {
+        press(app, KeyCode::Char(c)).await;
+    }
+}
+
+pub async fn submit(app: &mut App, text: &str) {
+    type_text(app, text).await;
+    if text.starts_with('/') || text.starts_with('!') {
+        press(app, KeyCode::Enter).await;
+    } else {
+        let mut event = KeyEvent::from(KeyCode::Enter);
+        event.modifiers |= KeyModifiers::ALT;
+        app.handle_input(Event::Key(event)).await;
+    }
+}
+
+pub async fn submit_await(app: &mut App, text: &str) {
+    submit(app, text).await;
+    app.await_task().await;
+    app.process_pending_events().await;
 }
 
 pub fn session_turn(conn: &mut SqliteConnection) -> (Session, Turn) {

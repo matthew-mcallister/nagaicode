@@ -1,20 +1,20 @@
 // TODO: need a testing framework that drastically simplifies setup and
 // assertions for agent tasks
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use reqwest::{Method, Request};
 use reqwest_eventsource::Event as SseEvent;
 use serde_json::json;
 
 use crate::app::{App, Environment};
 use crate::config::{AgentConfig, Config};
-use crate::interface::InterfaceId;
-use crate::model::Model;
-use crate::provider::Provider;
 use crate::query::DataQuery;
 use crate::request::RequestError;
 use crate::request::RequestErrorKind;
 use crate::request::test_client::ResponseData;
-use crate::testing::{QueueStream, normalize, normalize_json};
+use crate::testing::{
+    QueueStream, normalize, normalize_json, submit_await, init_app,
+};
+
+const URL: &str = "https://example.test/v1/responses";
 
 fn create_message_event(data: &str) -> SseEvent {
     SseEvent::Message(eventsource_stream::Event {
@@ -37,18 +37,9 @@ async fn test_app_prompt_agent() {
 
     let mut app = App::new().unwrap();
 
-    let provider = Provider::create(
-        app.conn(),
-        "test",
-        InterfaceId::Openai,
-        "sk-test",
-        Some("https://example.test/v1"),
-    )
-    .unwrap();
-    let model = Model::create(app.conn(), provider.id, "gpt-4").unwrap();
-    app.switch_model(provider.clone(), model).unwrap();
+    init_app(&mut app);
+    let provider_id = app.selected_model().unwrap().0.id;
 
-    let url = "https://example.test/v1/responses";
     let events: Vec<Result<SseEvent, RequestError>> = vec![
         Ok(SseEvent::Open),
         Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
@@ -60,23 +51,16 @@ async fn test_app_prompt_agent() {
         Ok(create_message_event("[DONE]")),
     ];
     app.client_mut()
-        .add_response(url, ResponseData::Sse(QueueStream::from(events)));
+        .add_response(URL, ResponseData::Sse(QueueStream::from(events)));
 
     // Drive the terminal to input a prompt and submit it.
-    for c in "hello".chars() {
-        app.handle_input(Event::Key(KeyEvent::from(KeyCode::Char(c)))).await;
-    }
-    app.handle_input(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))).await;
-
-    // Await the spawned agent, then fold its events into the UI.
-    app.await_task().await;
-    app.process_pending_events().await;
+    submit_await(&mut app, "hello").await;
 
     // The agent should have made a single inference request.
     let requests = app.client_mut().get_requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method(), Method::POST);
-    assert_eq!(requests[0].url().as_str(), url);
+    assert_eq!(requests[0].url().as_str(), URL);
     let body = request_body_value(&requests[0]);
     assert_eq!(body["model"], "gpt-4");
     assert_eq!(body["stream"], true);
@@ -122,7 +106,7 @@ async fn test_app_prompt_agent() {
     assert_eq!(turns[0].model_id, None);
     let assistant_turn = &turns[1];
     assert_eq!(assistant_turn.ty().unwrap(), TurnType::Assistant);
-    assert_eq!(assistant_turn.provider_id, Some(provider.id));
+    assert_eq!(assistant_turn.provider_id, Some(provider_id));
     assert_eq!(assistant_turn.provider_name.as_deref(), Some("test"));
     assert_eq!(assistant_turn.model_id.as_deref(), Some("gpt-4"));
 
@@ -173,23 +157,13 @@ async fn test_app_prompt_agent() {
 async fn test_system_prompt() {
     let mut app = App::new().unwrap();
 
-    let provider = Provider::create(
-        app.conn(),
-        "test",
-        InterfaceId::Openai,
-        "sk-test",
-        Some("https://example.test/v1"),
-    )
-    .unwrap();
-    let model = Model::create(app.conn(), provider.id, "gpt-4").unwrap();
-    app.switch_model(provider, model).unwrap();
+    init_app(&mut app);
 
     let agents_md = app.cwd().path().join("AGENTS.md");
     std::fs::write(&agents_md, "Always answer in lowercase.\n").unwrap();
 
-    let url = "https://example.test/v1/responses";
     app.client_mut().add_response(
-        url,
+        URL,
         ResponseData::Sse(QueueStream::from(vec![
             Ok(SseEvent::Open),
             Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
@@ -200,17 +174,11 @@ async fn test_system_prompt() {
         ])),
     );
 
-    for c in "hello".chars() {
-        app.handle_input(Event::Key(KeyEvent::from(KeyCode::Char(c))))
-            .await;
-    }
-    app.handle_input(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))).await;
-    app.await_task().await;
-    app.process_pending_events().await;
+    submit_await(&mut app, "hello").await;
 
     let requests = app.client_mut().get_requests();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].url().as_str(), url);
+    assert_eq!(requests[0].url().as_str(), URL);
     let body = request_body_value(&requests[0]);
     let canonical = std::fs::canonicalize(&agents_md).unwrap();
     let _session_id = app.query("/session/id").unwrap().as_i64().unwrap() as i32;
@@ -243,22 +211,11 @@ async fn test_agent_stream_error() {
 
     let mut app = App::new().unwrap();
 
-    let provider = Provider::create(
-        app.conn(),
-        "test",
-        InterfaceId::Openai,
-        "sk-test",
-        Some("https://example.test/v1"),
-    )
-    .unwrap();
-    let model = Model::create(app.conn(), provider.id, "gpt-4").unwrap();
-    app.switch_model(provider, model).unwrap();
-
-    let url = "https://example.test/v1/responses";
+    init_app(&mut app);
 
     // The stream fails mid-response after some output has been emitted.
     app.client_mut().add_response(
-        url,
+        URL,
         ResponseData::Sse(QueueStream::from(vec![
             Ok(SseEvent::Open),
             Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
@@ -269,13 +226,7 @@ async fn test_agent_stream_error() {
         ])),
     );
 
-    for c in "hello".chars() {
-        app.handle_input(Event::Key(KeyEvent::from(KeyCode::Char(c))))
-            .await;
-    }
-    app.handle_input(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))).await;
-    app.await_task().await;
-    app.process_pending_events().await;
+    submit_await(&mut app, "hello").await;
 
     // The error should be reported in the chat history.
     let history = app
@@ -310,21 +261,10 @@ async fn test_agent_out_of_order_items() {
 
     let mut app = App::new().unwrap();
 
-    let provider = Provider::create(
-        app.conn(),
-        "test",
-        InterfaceId::Openai,
-        "sk-test",
-        Some("https://example.test/v1"),
-    )
-    .unwrap();
-    let model = Model::create(app.conn(), provider.id, "gpt-4").unwrap();
-    app.switch_model(provider, model).unwrap();
-
-    let url = "https://example.test/v1/responses";
+    init_app(&mut app);
 
     app.client_mut().add_response(
-        url,
+        URL,
         ResponseData::Sse(QueueStream::from(vec![
             Ok(SseEvent::Open),
             Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
@@ -339,13 +279,7 @@ async fn test_agent_out_of_order_items() {
         ])),
     );
 
-    for c in "what is 1+1?".chars() {
-        app.handle_input(Event::Key(KeyEvent::from(KeyCode::Char(c))))
-            .await;
-    }
-    app.handle_input(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))).await;
-    app.await_task().await;
-    app.process_pending_events().await;
+    submit_await(&mut app, "what is 1+1?").await;
 
     let session_id = app.query("/session/id").unwrap().as_i64().unwrap() as i32;
     let items = Item::list_by_session(app.conn(), session_id).unwrap();
@@ -383,22 +317,12 @@ async fn test_agent_history() {
 
     let mut app = App::new().unwrap();
 
-    let provider = Provider::create(
-        app.conn(),
-        "test",
-        InterfaceId::Openai,
-        "sk-test",
-        Some("https://example.test/v1"),
-    ).unwrap();
-    let model = Model::create(app.conn(), provider.id, "gpt-4").unwrap();
-    app.switch_model(provider, model).unwrap();
-
-    let url = "https://example.test/v1/responses";
+    init_app(&mut app);
 
     // First turn: the model streams a reasoning item followed by its answer.
     // Both are persisted to the session as separate items.
     app.client_mut().add_response(
-        url,
+        URL,
         ResponseData::Sse(QueueStream::from(vec![
             Ok(SseEvent::Open),
             Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
@@ -413,13 +337,7 @@ async fn test_agent_history() {
         ])),
     );
 
-    for c in "what is 1+1?".chars() {
-        app.handle_input(Event::Key(KeyEvent::from(KeyCode::Char(c))))
-            .await;
-    }
-    app.handle_input(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))).await;
-    app.await_task().await;
-    app.process_pending_events().await;
+    submit_await(&mut app, "what is 1+1?").await;
 
     // The first assistant turn should have recorded one reasoning item and
     // one response item, in that order, after the user prompt item.
@@ -446,7 +364,7 @@ async fn test_agent_history() {
     // Second turn: the request must include the full conversation history,
     // with reasoning folded in where the interface supports it.
     app.client_mut().add_response(
-        url,
+        URL,
         ResponseData::Sse(QueueStream::from(vec![
             Ok(SseEvent::Open),
             Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-2","status":"in_progress"}}"#)),
@@ -458,13 +376,7 @@ async fn test_agent_history() {
         ])),
     );
 
-    for c in "thanks!".chars() {
-        app.handle_input(Event::Key(KeyEvent::from(KeyCode::Char(c))))
-            .await;
-    }
-    app.handle_input(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))).await;
-    app.await_task().await;
-    app.process_pending_events().await;
+    submit_await(&mut app, "thanks!").await;
 
     let requests = app.client_mut().get_requests();
     assert_eq!(requests.len(), 2);
@@ -487,22 +399,12 @@ async fn test_agent_encrypted_reasoning() {
 
     let mut app = App::new().unwrap();
 
-    let provider = Provider::create(
-        app.conn(),
-        "test",
-        InterfaceId::Openai,
-        "sk-test",
-        Some("https://example.test/v1"),
-    ).unwrap();
-    let model = Model::create(app.conn(), provider.id, "gpt-4").unwrap();
-    app.switch_model(provider, model).unwrap();
-
-    let url = "https://example.test/v1/responses";
+    init_app(&mut app);
 
     // First turn: the encrypted content only appears on the completed item,
     // not on the added one.
     app.client_mut().add_response(
-        url,
+        URL,
         ResponseData::Sse(QueueStream::from(vec![
             Ok(SseEvent::Open),
             Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
@@ -517,13 +419,7 @@ async fn test_agent_encrypted_reasoning() {
         ])),
     );
 
-    for c in "what is 1+1?".chars() {
-        app.handle_input(Event::Key(KeyEvent::from(KeyCode::Char(c))))
-            .await;
-    }
-    app.handle_input(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))).await;
-    app.await_task().await;
-    app.process_pending_events().await;
+    submit_await(&mut app, "what is 1+1?").await;
 
     let session_id = app.query("/session/id").unwrap().as_i64().unwrap() as i32;
     let items = Item::list_by_session(app.conn(), session_id).unwrap();
@@ -536,7 +432,7 @@ async fn test_agent_encrypted_reasoning() {
 
     // Second turn: the reasoning item is replayed with its encrypted content.
     app.client_mut().add_response(
-        url,
+        URL,
         ResponseData::Sse(QueueStream::from(vec![
             Ok(SseEvent::Open),
             Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-2","status":"in_progress"}}"#)),
@@ -548,13 +444,7 @@ async fn test_agent_encrypted_reasoning() {
         ])),
     );
 
-    for c in "thanks!".chars() {
-        app.handle_input(Event::Key(KeyEvent::from(KeyCode::Char(c))))
-            .await;
-    }
-    app.handle_input(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))).await;
-    app.await_task().await;
-    app.process_pending_events().await;
+    submit_await(&mut app, "thanks!").await;
 
     let requests = app.client_mut().get_requests();
     assert_eq!(requests.len(), 2);
@@ -583,23 +473,12 @@ async fn test_agent_tool_call_loop() {
 
     let mut app = App::new().unwrap();
 
-    let provider = Provider::create(
-        app.conn(),
-        "test",
-        InterfaceId::Openai,
-        "sk-test",
-        Some("https://example.test/v1"),
-    )
-    .unwrap();
-    let model = Model::create(app.conn(), provider.id, "gpt-4").unwrap();
-    app.switch_model(provider, model).unwrap();
-
-    let url = "https://example.test/v1/responses";
+    init_app(&mut app);
 
     // First response: the model requests a tool call. The arguments stream in
     // as deltas and are only persisted once the item is done.
     app.client_mut().add_response(
-        url,
+        URL,
         ResponseData::Sse(QueueStream::from(vec![
             Ok(SseEvent::Open),
             Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
@@ -613,7 +492,7 @@ async fn test_agent_tool_call_loop() {
 
     // Second response: the model consumes the tool output and answers.
     app.client_mut().add_response(
-        url,
+        URL,
         ResponseData::Sse(QueueStream::from(vec![
             Ok(SseEvent::Open),
             Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-2","status":"in_progress"}}"#)),
@@ -624,18 +503,13 @@ async fn test_agent_tool_call_loop() {
         ])),
     );
 
-    for c in "call the sh tool".chars() {
-        app.handle_input(Event::Key(KeyEvent::from(KeyCode::Char(c)))).await;
-    }
-    app.handle_input(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))).await;
-    app.await_task().await;
-    app.process_pending_events().await;
+    submit_await(&mut app, "call the sh tool").await;
 
     // The agent should have made two inference requests within a single turn.
     let requests = app.client_mut().get_requests();
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].url().as_str(), url);
-    assert_eq!(requests[1].url().as_str(), url);
+    assert_eq!(requests[0].url().as_str(), URL);
+    assert_eq!(requests[1].url().as_str(), URL);
 
     // The second request replays the tool call and its output.
     let body = request_body_value(&requests[1]);
@@ -722,8 +596,6 @@ async fn test_agent_tool_call_loop() {
 async fn test_agent_parallel_tool_calls() {
     use crate::item::{Item, ItemContent, ToolOutput};
 
-    let url = "https://example.test/v1/responses";
-
     for parallel in [false, true] {
         let mut env = Environment::new().unwrap();
         env.write_config(&Config {
@@ -735,20 +607,11 @@ async fn test_agent_parallel_tool_calls() {
         }).unwrap();
         let mut app = App::with_environment(env).unwrap();
 
-        let provider = Provider::create(
-            app.conn(),
-            "test",
-            InterfaceId::Openai,
-            "sk-test",
-            Some("https://example.test/v1"),
-        )
-        .unwrap();
-        let model = Model::create(app.conn(), provider.id, "gpt-4").unwrap();
-        app.switch_model(provider, model).unwrap();
+        init_app(&mut app);
 
         // First response: the model requests two tool calls at once.
         app.client_mut().add_response(
-            url,
+            URL,
             ResponseData::Sse(QueueStream::from(vec![
                 Ok(SseEvent::Open),
                 Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
@@ -763,7 +626,7 @@ async fn test_agent_parallel_tool_calls() {
 
         // Second response: the model consumes both outputs and answers.
         app.client_mut().add_response(
-            url,
+            URL,
             ResponseData::Sse(QueueStream::from(vec![
                 Ok(SseEvent::Open),
                 Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-2","status":"in_progress"}}"#)),
@@ -775,12 +638,7 @@ async fn test_agent_parallel_tool_calls() {
             ])),
         );
 
-        for c in "call two tools".chars() {
-            app.handle_input(Event::Key(KeyEvent::from(KeyCode::Char(c)))).await;
-        }
-        app.handle_input(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))).await;
-        app.await_task().await;
-        app.process_pending_events().await;
+        submit_await(&mut app, "call two tools").await;
 
         // Both tool calls completed before the next inference request.
         let requests = app.client_mut().get_requests();

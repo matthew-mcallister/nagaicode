@@ -12,7 +12,7 @@ use crate::item::{Item, ItemContent};
 use crate::model::Model;
 use crate::provider::Provider;
 use crate::query::DataQuery;
-use crate::testing::normalize;
+use crate::testing::{normalize, press, submit, submit_await, type_text};
 use crate::ui::canvas::render_canvas;
 use crate::ui::chat::Chat;
 use crate::ui::style::THEME_DARK;
@@ -65,37 +65,10 @@ async fn test_app_e2e() {
     assert!(app.quit());
 }
 
-async fn press(app: &mut App, code: KeyCode) {
-    app.handle_input(Event::Key(KeyEvent::from(code))).await;
-}
-
 async fn ctrl_c(app: &mut App) {
     let mut event = KeyEvent::from(KeyCode::Char('c'));
     event.modifiers |= KeyModifiers::CONTROL;
     app.handle_input(Event::Key(event)).await;
-}
-
-async fn type_text(app: &mut App, text: &str) {
-    for c in text.chars() {
-        press(app, KeyCode::Char(c)).await;
-    }
-}
-
-async fn submit(app: &mut App, text: &str) {
-    type_text(app, text).await;
-    if text.starts_with('/') || text.starts_with('!') {
-        press(app, KeyCode::Enter).await;
-    } else {
-        let mut event = KeyEvent::from(KeyCode::Enter);
-        event.modifiers |= KeyModifiers::ALT;
-        app.handle_input(Event::Key(event)).await;
-    }
-}
-
-async fn submit_await(app: &mut App, text: &str) {
-    submit(app, text).await;
-    app.await_task().await;
-    app.process_pending_events().await;
 }
 
 async fn mock_inference(app: &mut App) {
