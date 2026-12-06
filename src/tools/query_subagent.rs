@@ -21,8 +21,9 @@ use crate::ui::render_item::{RenderItem, SystemRenderItem};
 
 const DESCRIPTION: &str = "\
     Prompt a subagent with a task or query. Returns subagent's session ID and \
-    response messages. A previously spawned subagent can be prompted again by \
-    passing the child_session_id parameter.\
+    response messages. A previously spawned subagent may be prompted again by \
+    passing the child_session_id parameter. When possible, spawn all subagents \
+    at once to maximize parallelism.\
 ";
 
 #[derive(Debug, Deserialize)]
