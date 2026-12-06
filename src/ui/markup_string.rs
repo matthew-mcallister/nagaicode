@@ -203,7 +203,7 @@ impl MarkupString {
 
             let mut s = Self::new();
             // Re-apply current style at start of each row
-            s.set_state(state.into());
+            s.set_state(state);
 
             for g in &row.graphemes {
                 // Newline added by wrap_line, not part of the source text
@@ -216,7 +216,7 @@ impl MarkupString {
                     state = markers[marker_idx].state;
                     marker_idx += 1;
                 }
-                if prev_state != state { s.set_state(state.into()) }
+                if prev_state != state { s.set_state(state) }
             }
 
             s

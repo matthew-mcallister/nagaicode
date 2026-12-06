@@ -681,7 +681,7 @@ impl History {
         let old_resume_point = self.item[item_id].resume_point;
         let old_num_rows = self.item[item_id].num_rows;
         self.item[item_id].update(
-            &self.theme,
+            self.theme,
             &mut self.rows,
             self.head,
             self.width,
@@ -741,10 +741,7 @@ impl History {
         let Some(target) = self.by_item_id.get(&item_id).copied() else {
             return;
         };
-        loop {
-            let Some(item) = self.last_item() else {
-                break;
-            };
+        while let Some(item) = self.last_item() {
             self.remove_last_item(item);
             if item == target {
                 break;
@@ -1047,7 +1044,7 @@ mod tests {
     fn message(num_lines: usize) -> String {
         let mut out = String::new();
         for i in 0..num_lines {
-            let _ = write!(out, "- line {}\n", i);
+            let _ = writeln!(out, "- line {}", i);
         }
         out
     }

@@ -192,11 +192,11 @@ impl Tool for EditTool {
                 std::fs::write(&path, &edited).map_err(|e| anyhow!("{filepath}: {e}"))?;
             }
 
-            Ok(encode_output(&EditOutput {
+            encode_output(&EditOutput {
                 matches,
                 line_ending: detected,
                 diff,
-            })?)
+            })
         })
     }
 }

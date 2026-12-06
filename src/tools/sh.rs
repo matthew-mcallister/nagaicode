@@ -99,11 +99,11 @@ impl Tool for ShTool {
                 .output()
                 .await
                 .map_err(|e| anyhow!("failed to run '{}': {e}", shell::program()))?;
-            Ok(encode_output(&ShOutput {
+            encode_output(&ShOutput {
                 stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
                 return_code: output.status.code().unwrap_or(-1),
-            })?)
+            })
         })
     }
 }

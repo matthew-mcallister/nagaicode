@@ -133,11 +133,11 @@ impl Tool for QuerySubagentTool {
                 response.push(format!("error: {e}"));
             }
 
-            Ok(encode_output(&QuerySubagentOutput {
+            encode_output(&QuerySubagentOutput {
                 child_session_id: child_session.id,
                 prompt_id,
                 response,
-            })?)
+            })
         })
     }
 }

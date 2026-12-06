@@ -159,7 +159,7 @@ impl Tool for GlobTool {
             let truncated = results.len() > args.max_results as usize;
             results.truncate(args.max_results as usize);
 
-            Ok(encode_output(&GlobOutput { results, truncated })?)
+            encode_output(&GlobOutput { results, truncated })
         })
     }
 }

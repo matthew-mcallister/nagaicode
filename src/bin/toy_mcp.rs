@@ -201,7 +201,7 @@ fn echo(arguments: Value) -> Value {
 }
 
 fn abort_flaky() -> Value {
-    if Utc::now().timestamp_subsec_millis() % 2 == 0 {
+    if Utc::now().timestamp_subsec_millis().is_multiple_of(2) {
         std::process::abort();
     } else {
         tool_result("call succeeded", json!({}))
@@ -228,7 +228,7 @@ async fn respond(line: &str) -> Option<Response> {
         Ok(Err(error)) => ResponseBody::Error(error),
         Err(_) => ResponseBody::Error(Error {
             code: -32603,
-            message: format!("internal server error"),
+            message: "internal server error".to_string(),
             data: None,
         }),
     };

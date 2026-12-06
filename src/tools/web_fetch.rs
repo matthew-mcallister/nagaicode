@@ -78,8 +78,8 @@ impl WebFetchTool {
         }
     }
 
-    async fn do_fetch<'a>(
-        &'a self,
+    async fn do_fetch(
+        &self,
         client: &DefaultClient,
         url: &Url,
         start_line: i64,
@@ -102,13 +102,12 @@ impl WebFetchTool {
         // Header validation
         let content_type = header_value(&headers, "content-type");
         if let Some(mime) = guess_mime(content_type, &[]) { DocKind::try_from(&mime)?; }
-        if let Some(length) = content_length(&headers) {
-            if length > MAX_CONTENT_LENGTH {
-                return Err(anyhow!(
-                    "content too large ({})",
-                    format_content_length(length)
-                ));
-            }
+        if let Some(length) = content_length(&headers)
+            && length > MAX_CONTENT_LENGTH {
+            return Err(anyhow!(
+                "content too large ({})",
+                format_content_length(length)
+            ));
         }
 
         // Read body
@@ -194,7 +193,7 @@ impl Tool for WebFetchTool {
                 args.start_line,
                 args.max_lines,
             ).await.map_err(|e| anyhow!("{url}: {e}"))?;
-            Ok(encode_output(&output)?)
+            encode_output(&output)
         })
     }
 }
@@ -287,7 +286,7 @@ enum DocKind {
     Text,
 }
 
-impl<'a> TryFrom<&'a Mime> for DocKind {
+impl TryFrom<&Mime> for DocKind {
     type Error = AnyError;
     
     fn try_from(mime: &Mime) -> AnyResult<DocKind> {

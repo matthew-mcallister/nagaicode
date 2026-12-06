@@ -182,7 +182,7 @@ impl<'a, S> StreamProcessor<'a, S> {
             log::warn!("received delta before item");
             return Ok(())
         };
-        let text = format!("{}{}", item.text.as_deref().unwrap_or(""), &delta.delta);
+        let text = format!("{}{}", item.text.as_deref().unwrap_or(""), delta.delta);
         item.update_text(self.conn, &text)?;
         let _ = self.send.send(AppEvent::DbItemUpdated { item: item.clone() });
         Ok(())
@@ -193,7 +193,7 @@ impl<'a, S> StreamProcessor<'a, S> {
             log::warn!("received delta before item");
             return Ok(())
         };
-        let summary = format!("{}{}", item.summary.as_deref().unwrap_or(""), &delta.delta);
+        let summary = format!("{}{}", item.summary.as_deref().unwrap_or(""), delta.delta);
         item.update_summary(self.conn, &summary)?;
         let _ = self.send.send(AppEvent::DbItemUpdated { item: item.clone() });
         Ok(())

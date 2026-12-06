@@ -22,6 +22,7 @@ pub(crate) struct AgentContext {
 }
 
 impl AgentContext {
+    #[cfg(test)]
     pub(crate) fn new(session: Session, provider: Provider, model: Model) -> Self {
         Self { session, provider, model }
     }
@@ -54,7 +55,7 @@ impl Agent {
         }
     }
 
-    pub fn context(&self) -> AgentContext {
+    pub(crate) fn context(&self) -> AgentContext {
         AgentContext {
             session: self.session.clone(),
             provider: self.provider.clone(),

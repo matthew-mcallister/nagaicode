@@ -650,10 +650,9 @@ impl App {
         // Delete rewound items
         // XXX: As long as we're doing hard deletes then should delete Turns
         // and Responses as well
-        if let Some(rewind_item_id) = self.rewind_item_id.take() {
-            if let Some(session_id) = self.session.as_ref().map(|session| session.id) {
-                Item::delete_from(&mut self.conn, session_id, rewind_item_id)?;
-            }
+        if let Some(rewind_item_id) = self.rewind_item_id.take()
+            && let Some(session_id) = self.session.as_ref().map(|session| session.id) {
+            Item::delete_from(&mut self.conn, session_id, rewind_item_id)?;
         }
 
         let (provider, model) = self

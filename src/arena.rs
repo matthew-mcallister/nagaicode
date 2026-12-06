@@ -335,7 +335,7 @@ impl<T> Arena<T> {
     pub fn drain(&mut self) -> impl Iterator<Item = T> + '_ {
         self.len = 0;
         self.entries.drain(..)
-            .filter_map(|entry| Some(entry.into_inner()?))
+            .filter_map(|entry| entry.into_inner())
     }
 }
 

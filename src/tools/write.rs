@@ -91,10 +91,10 @@ impl Tool for WriteTool {
             let created = !path.exists();
             std::fs::write(&path, &args.content)?;
 
-            Ok(encode_output(&WriteOutput {
+            encode_output(&WriteOutput {
                 created,
                 num_bytes: args.content.len(),
-            })?)
+            })
         })
     }
 }

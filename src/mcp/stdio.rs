@@ -144,7 +144,7 @@ impl StdioEventLoop {
     }
 
     fn is_process_alive(&mut self) -> bool {
-        self.process.as_mut().map_or(false, |proc| proc.is_alive())
+        self.process.as_mut().is_some_and(|proc| proc.is_alive())
     }
 
     async fn run(mut self) {
@@ -227,7 +227,7 @@ impl StdioEventLoop {
     async fn forward_request(&mut self, request: &Request) -> std::io::Result<()> {
         trace!("mcp server '{}': sending message: {}", self.name, serde_json::to_string(request).unwrap());
         let mut bytes = serde_json::to_vec(&request).unwrap();
-        bytes.push('\n' as u8);
+        bytes.push(b'\n');
         let stdin = &mut self.process.as_mut().unwrap().stdin;
         stdin.write_all(&bytes).await?;
         stdin.flush().await?;
@@ -351,7 +351,7 @@ impl StdioTransport {
         name: String,
         command: &[String],
     ) -> Self {
-        let command = build_command(context.cwd, &command);
+        let command = build_command(context.cwd, command);
         let (event_loop, sender) = StdioEventLoop::new(name, command);
         tokio::task::spawn(event_loop.run());
         Self {

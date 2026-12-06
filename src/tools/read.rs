@@ -106,11 +106,11 @@ impl Tool for ReadTool {
             let (content, num_lines, next_line) =
                 paginate(read_lines(reader), args.start_line, args.max_lines)?;
 
-            Ok(encode_output(&ReadOutput {
+            encode_output(&ReadOutput {
                 content,
                 num_lines,
                 next_line,
-            })?)
+            })
         })
     }
 }
@@ -423,7 +423,7 @@ mod tests {
             .await
             .into_result()
             .unwrap();
-        assert_eq!(read_content(&out), format!("{}", long_line(MAX_LINE_BYTES)));
+        assert_eq!(read_content(&out), long_line(MAX_LINE_BYTES).to_string());
     }
 
     #[test]

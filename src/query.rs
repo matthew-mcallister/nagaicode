@@ -104,7 +104,7 @@ impl<V: DataQuery, S: BuildHasher> DataQuery for HashMap<String, V, S> {
         match field {
             "" => {
                 let mut map = serde_json::Map::new();
-                for (k, v) in self.into_iter() {
+                for (k, v) in self.iter() {
                     map.insert(k.clone(), v.query("")?);
                 }
                 Ok(QueryField::Value(Value::Object(map)))

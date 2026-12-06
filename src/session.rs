@@ -148,7 +148,7 @@ pub fn append_prompt(
     conn.transaction(|conn| {
         let turn = Turn::create(conn, session_id, TurnType::User, None, None, None)?;
         let item = Item::create(conn, NewItem {
-            session_id: session_id,
+            session_id,
             turn_id: turn.id,
             response_id: None,
             provider_id: None,

@@ -378,14 +378,14 @@ pub enum ItemContent {
 impl ItemContent {
     pub fn as_tool_call(&self) -> Option<&ToolCallContent> {
         match self {
-            Self::ToolCall(content) => Some(&content),
+            Self::ToolCall(content) => Some(content),
             _ => None,
         }
     }
 
     pub fn as_tool_output(&self) -> Option<&ToolOutputContent> {
         match self {
-            Self::ToolOutput(content) => Some(&content),
+            Self::ToolOutput(content) => Some(content),
             _ => None,
         }
     }

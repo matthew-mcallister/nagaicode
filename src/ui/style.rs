@@ -199,7 +199,7 @@ pub trait CommandWriter: Sized {
     fn write(&mut self, cmd: &impl Command) -> Result<(), Self::Error>;
 }
 
-impl<'a, W> CommandWriter for &'a mut W
+impl<W> CommandWriter for &mut W
     where W: CommandWriter
 {
     type Error = W::Error;

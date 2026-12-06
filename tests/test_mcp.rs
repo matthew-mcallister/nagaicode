@@ -14,7 +14,7 @@ fn echo_request(id: i64, arguments: Value) -> String {
 }
 
 fn run_with_input(cmd: &[&str], input: impl AsRef<[u8]>) -> Output {
-    let mut child = Command::new(&cmd[0])
+    let mut child = Command::new(cmd[0])
         .args(&cmd[1..])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

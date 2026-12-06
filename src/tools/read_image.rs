@@ -115,9 +115,9 @@ impl Tool for ReadImageTool {
             }
             let data = STANDARD.encode(&content);
 
-            Ok(encode_output(&ReadImageOutput {
+            encode_output(&ReadImageOutput {
                 url: format!("data:{mime};base64,{data}"),
-            })?)
+            })
         })
     }
 }

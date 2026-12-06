@@ -17,7 +17,7 @@ pub(crate) fn mime_is_html(mime: &Mime) -> bool {
 
 pub(crate) fn mime_is_text(mime: &Mime) -> bool {
     mime.type_() == "text"
-        || mime.suffix().map_or(false, |x| x == "json" || x == "xml")
+        || mime.suffix().is_some_and(|x| x == "json" || x == "xml")
         || (
             mime.type_() == "application"
             && ["json", "xml", "javascript", "x-javascript", "toml", "yaml", "x-yaml"].iter()
@@ -37,7 +37,7 @@ fn is_binary_byte(b: u8) -> bool {
 }
 
 fn is_plain_text(content: &[u8]) -> bool {
-    const BOM: &'static [&'static [u8]] = &[b"\xEF\xBB\xBF", b"\xFE\xFF", b"\xFF\xFE"];
+    const BOM: &[&[u8]] = &[b"\xEF\xBB\xBF", b"\xFE\xFF", b"\xFF\xFE"];
     if BOM.iter().any(|bom| content.starts_with(bom)) { return true; }
     !resource_header(content).iter().any(|&b| is_binary_byte(b))
 }

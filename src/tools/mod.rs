@@ -138,7 +138,7 @@ pub struct ToolCallInfo<'a> {
 }
 
 impl<'a> ToolCallInfo<'a> {
-    pub fn new(
+    pub(crate) fn new(
         name: &'a str,
         input: &'a Value,
         context: &'a TaskContext,
@@ -312,7 +312,7 @@ impl ToolRegistry {
                     .inspect_err(|e| warn!("tool output render error: {e}"))
                     .unwrap_or_else(|_| UnknownRenderer::render_ui(tool_name))
             }
-            ToolOutput::Failed { error } => Self::failure_ui(tool_name, &error),
+            ToolOutput::Failed { error } => Self::failure_ui(tool_name, error),
         })
     }
 
