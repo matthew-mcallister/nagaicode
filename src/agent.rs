@@ -7,11 +7,9 @@ use crate::model::Model;
 use crate::provider::Provider;
 use crate::session::Session;
 use crate::task::{Task, TaskContext};
-pub(crate) use self::create_prompt::CreatePrompt;
 use self::execute_tool_call::ExecuteToolCall;
 use self::stream_response::StreamResponse;
 
-mod create_prompt;
 mod execute_tool_call;
 mod stream_response;
 
@@ -45,21 +43,14 @@ pub struct Agent {
     pub session: Session,
     pub provider: Provider,
     pub model: Model,
-    pub prompt: String,
 }
 
 impl Agent {
-    pub fn new(
-        session: Session,
-        provider: Provider,
-        model: Model,
-        prompt: String,
-    ) -> Self {
+    pub fn new(session: Session, provider: Provider, model: Model) -> Self {
         Self {
             session,
             provider,
             model,
-            prompt,
         }
     }
 
@@ -69,14 +60,6 @@ impl Agent {
             provider: self.provider.clone(),
             model: self.model.clone(),
         }
-    }
-
-    /// Adds the prompt to the session, then runs the model/tool loop.
-    async fn process(self, context: &mut TaskContext) -> AnyResult<()> {
-        context
-            .subtask(CreatePrompt::new(self.session.id, &self.prompt))
-            .await?;
-        self.run_loop(context).await
     }
 
     /// Runs the model/tool loop until the model stops requesting tools.
@@ -124,7 +107,7 @@ impl Task for Agent {
     type Output = ();
 
     async fn run(self, context: &mut TaskContext) {
-        if let Err(e) = self.process(context).await {
+        if let Err(e) = self.run_loop(context).await {
             log::error!("agent task failed: {e}");
             context.send(AppEvent::ErrorMessage(e.to_string()));
         }

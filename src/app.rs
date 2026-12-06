@@ -36,7 +36,7 @@ use crate::provider::Provider;
 use crate::query::{DataQuery, QueryError, QueryField};
 use crate::request::DefaultClient;
 use crate::item::DbItem;
-use crate::session::{NewSession, Session};
+use crate::session::{Session, append_prompt, create_session};
 use crate::settings::{ModelRef, Settings};
 use crate::task::{Task, TaskContext, TaskError, TaskHandle, Tid};
 use crate::terminal::{DefaultTerminal, Terminal};
@@ -47,7 +47,6 @@ use crate::ui::chat::{Chat, Update};
 use crate::ui::UiContext;
 use crate::ui::style::{THEME_DARK, Theme};
 use crate::ui::styled_string::StyledString;
-use crate::ui::text::truncate_line;
 use crate::util::poll;
 
 const EVENT_PUMP_TIMEOUT: Duration = Duration::from_millis(5);
@@ -502,23 +501,6 @@ impl App {
         }
     }
 
-    /// Returns the current session, creating a new session if one does not
-    /// exist.
-    fn create_session(&mut self, name: &str) -> AnyResult<Session> {
-        if let Some(session) = &self.session {
-            return Ok(session.clone());
-        }
-        let session = Session::create(
-            &mut self.conn,
-            NewSession {
-                name,
-                parent_session_id: None,
-            },
-        )?;
-        self.session = Some(session.clone());
-        Ok(session)
-    }
-
     /// Cancels the active task, drops all pending events, and resets the
     /// session and UI for a fresh start.
     async fn clear_session(&mut self) -> AnyResult<()> {
@@ -679,17 +661,17 @@ impl App {
             .clone()
             .ok_or_else(|| anyhow!("no model selected"))?;
 
-        const SESSION_NAME_WIDTH: usize = 120;
-        let line = prompt.trim().lines().next().unwrap_or("");
-        let name = truncate_line(SESSION_NAME_WIDTH, line).to_padded_string(0);
-        let session = self.create_session(&name)?;
+        let prompt = prompt.to_owned();
+        let (session, item) = if let Some(session) = self.session.as_ref() {
+            (session.clone(), append_prompt(&mut self.conn, session.id, prompt)?)
+        } else {
+            let (session, item) = create_session(&mut self.conn, prompt, None)?;
+            self.session = Some(session.clone());
+            (session, item)
+        };
+        self.send.send(AppEvent::ItemCreated { item })?;
 
-        let agent = Agent::new(
-            session,
-            provider,
-            model,
-            prompt.to_owned(),
-        );
+        let agent = Agent::new(session, provider, model);
         self.spawn_foreground(agent).await;
 
         Ok(())

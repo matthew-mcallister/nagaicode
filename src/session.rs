@@ -13,8 +13,12 @@ use std::str::FromStr;
 
 use crate::error::{AnyError, AnyResult};
 use crate::interface::Usage;
+use crate::item::{Item, ItemContent, NewItem};
 use crate::query::{DataQuery, QueryError, QueryField, ToJson};
 use crate::schema::{response, session, turn};
+use crate::ui::text::truncate_line;
+
+const SESSION_NAME_WIDTH: usize = 120;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, diesel::AsExpression, diesel::FromSqlRow)]
 #[diesel(sql_type = Text)]
@@ -108,6 +112,52 @@ impl Session {
     pub fn is_subsession(&self) -> bool {
         self.parent_session_id.is_some()
     }
+}
+
+pub fn create_session(
+    conn: &mut SqliteConnection,
+    prompt: String,
+    parent_session_id: Option<i32>,
+) -> AnyResult<(Session, Item)> {
+    conn.transaction(|conn| {
+        let line = prompt.trim().lines().next().unwrap_or("");
+        let name = truncate_line(SESSION_NAME_WIDTH, line).to_padded_string(0);
+        let session = Session::create(conn, NewSession {
+            name: &name,
+            parent_session_id,
+        })?;
+        let turn = Turn::create(conn, session.id, TurnType::User, None, None, None)?;
+        let item = Item::create(conn, NewItem {
+            session_id: session.id,
+            turn_id: turn.id,
+            response_id: None,
+            provider_id: None,
+            upstream_id: None,
+            seqno: None,
+            content: ItemContent::UserText(prompt),
+        })?;
+        Ok((session, item))
+    })
+}
+
+pub fn append_prompt(
+    conn: &mut SqliteConnection,
+    session_id: i32,
+    prompt: String,
+) -> AnyResult<Item> {
+    conn.transaction(|conn| {
+        let turn = Turn::create(conn, session_id, TurnType::User, None, None, None)?;
+        let item = Item::create(conn, NewItem {
+            session_id: session_id,
+            turn_id: turn.id,
+            response_id: None,
+            provider_id: None,
+            upstream_id: None,
+            seqno: None,
+            content: ItemContent::UserText(prompt),
+        })?;
+        Ok(item)
+    })
 }
 
 impl DataQuery for Session {

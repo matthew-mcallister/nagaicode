@@ -6,21 +6,18 @@ use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::agent::{Agent, CreatePrompt};
+use crate::agent::Agent;
 use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::{Item, ItemContent, ToolRenderInfo};
 use crate::query::{DataQuery, QueryError, QueryField};
-use crate::session::{NewSession, Session};
+use crate::session::{Session, append_prompt, create_session};
 use crate::task::{Task, TaskContext};
 use crate::tools::{
     InterfaceToolOutput, Tool, ToolCallInfo, ToolCreateArgs, ToolRenderer, decode_args,
     encode_output,
 };
 use crate::ui::render_item::{RenderItem, SystemRenderItem};
-use crate::ui::text::truncate_line;
-
-const SESSION_NAME_WIDTH: usize = 120;
 
 const DESCRIPTION: &str = "\
     Prompt a subagent with a task or query. Returns subagent's session ID and \
@@ -62,38 +59,6 @@ impl QuerySubagentTool {
             }),
         }
     }
-
-    fn child_session(
-        &self,
-        context: &TaskContext,
-        parent_session_id: i32,
-        prompt: &str,
-        child_session_id: Option<i32>,
-    ) -> AnyResult<Session> {
-        let mut conn = context.db_connection()?;
-        match child_session_id {
-            Some(child_session_id) => {
-                let child = Session::get_by_id(&mut conn, child_session_id)?
-                    .ok_or_else(|| anyhow!("no such session {child_session_id}"))?;
-                if child.parent_session_id != Some(parent_session_id) {
-                    bail!(
-                        "session {child_session_id} is not a child of session \
-                        {parent_session_id}",
-                    );
-                }
-                Ok(child)
-            }
-            None => {
-                let line = prompt.trim().lines().next().unwrap_or("");
-                let name = truncate_line(SESSION_NAME_WIDTH, line).to_padded_string(0);
-                let child = Session::create(&mut conn, NewSession {
-                    name: &name,
-                    parent_session_id: Some(parent_session_id),
-                })?;
-                Ok(child)
-            }
-        }
-    }
 }
 
 impl DataQuery for QuerySubagentTool {
@@ -133,23 +98,28 @@ impl Tool for QuerySubagentTool {
             let agent = info.agent().unwrap();
             let context = info.context();
             let parent_session_id = agent.session().id;
+            let mut conn = context.db_connection()?;
 
-            let child_session = self.child_session(
-                context,
-                parent_session_id,
-                &args.prompt,
-                args.child_session_id,
-            )?;
-
-            let prompt_id = context
-                .subtask(CreatePrompt::new(child_session.id, &args.prompt))
-                .await?;
+            let (child_session, prompt) = match args.child_session_id {
+                Some(child_session_id) => {
+                    let child = Session::get_by_id(&mut conn, child_session_id)?
+                        .ok_or_else(|| anyhow!("no such session {child_session_id}"))?;
+                    if child.parent_session_id != Some(parent_session_id) {
+                        bail!(
+                            "session {child_session_id} is not a child of session \
+                            {parent_session_id}",
+                        );
+                    }
+                    (child, append_prompt(&mut conn, child_session_id, args.prompt)?)
+                }
+                None => create_session(&mut conn, args.prompt, Some(parent_session_id))?,
+            };
+            let prompt_id = prompt.id;
 
             let subagent = Agent::new(
                 child_session.clone(),
                 agent.provider().clone(),
                 agent.model().clone(),
-                args.prompt,
             );
             let result = context.subtask(RunSubagent { agent: subagent }).await;
 
