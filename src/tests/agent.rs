@@ -1,11 +1,10 @@
-// TODO: need a testing framework that drastically simplifies setup and
-// assertions for agent tasks
 use reqwest::{Method, Request};
 use reqwest_eventsource::Event as SseEvent;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::app::{App, Environment};
 use crate::config::{AgentConfig, Config};
+use crate::interface::Usage;
 use crate::query::DataQuery;
 use crate::request::RequestError;
 use crate::request::RequestErrorKind;
@@ -25,6 +24,220 @@ fn create_message_event(data: &str) -> SseEvent {
     })
 }
 
+fn message(value: Value) -> SseEvent {
+    create_message_event(&value.to_string())
+}
+
+fn text(text: impl Into<String>) -> Output {
+    Output::Text(text.into())
+}
+
+fn reasoning(text: impl Into<String>) -> Output {
+    Output::Reasoning(text.into())
+}
+
+fn encrypted_reasoning(
+    text: impl Into<String>,
+    encrypted: impl Into<String>,
+) -> Output {
+    Output::EncryptedReasoning {
+        text: text.into(),
+        encrypted: encrypted.into(),
+    }
+}
+
+fn tool_call(name: impl Into<String>, args: Value) -> Output {
+    Output::ToolCall(name.into(), args)
+}
+
+fn error(source: impl Into<String>) -> Output {
+    Output::Error(source.into())
+}
+
+fn raw(data: &'static str) -> Output {
+    Output::Raw(data)
+}
+
+enum Output {
+    Text(String),
+    Reasoning(String),
+    EncryptedReasoning { text: String, encrypted: String },
+    ToolCall(String, Value),
+    Error(String),
+    Raw(&'static str),
+}
+
+#[derive(Default)]
+struct MockResponse<'a> {
+    outputs: &'a [Output],
+    usage: Option<Usage>,
+}
+
+struct Fixture {
+    n: usize,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self { n: 0 }
+    }
+
+    fn add_response(&mut self, app: &mut App, response: MockResponse) {
+        let response_id = format!("resp-{}", self.next());
+        let mut events = vec![
+            Ok(SseEvent::Open),
+            Ok(message(json!({
+                "type": "response.created",
+                "response": {"id": response_id, "status": "in_progress"},
+            }))),
+        ];
+        for (output_index, output) in response.outputs.iter().enumerate() {
+            events.extend(self.events(output_index, output));
+        }
+        let mut completed = json!({
+            "type": "response.completed",
+            "response": {"id": response_id, "status": "completed"},
+        });
+        if let Some(usage) = &response.usage {
+            completed["response"]["usage"] = json!({
+                "input_tokens": usage.input_tokens,
+                "output_tokens": usage.output_tokens,
+                "total_tokens": usage.total_tokens,
+                "input_tokens_details": {
+                    "cached_tokens": usage.cached_input_tokens,
+                },
+                "output_tokens_details": {
+                    "reasoning_tokens": usage.reasoning_tokens,
+                },
+            });
+        }
+        events.push(Ok(message(completed)));
+        events.push(Ok(create_message_event("[DONE]")));
+        app.client_mut()
+            .add_response(URL, ResponseData::Sse(QueueStream::from(events)));
+    }
+
+    fn next(&mut self) -> usize {
+        self.n += 1;
+        self.n
+    }
+
+    fn events(
+        &mut self,
+        output_index: usize,
+        output: &Output,
+    ) -> Vec<Result<SseEvent, RequestError>> {
+        match output {
+            Output::Text(text) => {
+                let id = format!("msg_{}", self.next());
+                vec![
+                    Ok(self.item_added(output_index, json!({
+                        "id": id,
+                        "type": "message",
+                        "status": "in_progress",
+                        "role": "assistant",
+                        "content": [],
+                    }))),
+                    Ok(message(json!({
+                        "type": "response.output_text.delta",
+                        "item_id": id,
+                        "output_index": output_index,
+                        "delta": text,
+                    }))),
+                    Ok(self.item_done(output_index, json!({
+                        "id": id,
+                        "type": "message",
+                        "status": "completed",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": text}],
+                    }))),
+                ]
+            }
+            Output::Reasoning(text) => self.reasoning(output_index, text, None),
+            Output::EncryptedReasoning { text, encrypted } => {
+                self.reasoning(output_index, text, Some(encrypted))
+            }
+            Output::ToolCall(name, args) => {
+                let n = self.next();
+                let id = format!("fc_{n}");
+                let call_id = format!("call_{n}");
+                let arguments = args.to_string();
+                vec![
+                    Ok(self.item_added(output_index, json!({
+                        "id": id,
+                        "type": "function_call",
+                        "status": "in_progress",
+                        "name": name,
+                        "call_id": call_id,
+                        "arguments": "",
+                    }))),
+                    Ok(message(json!({
+                        "type": "response.function_call_arguments.delta",
+                        "item_id": id,
+                        "output_index": output_index,
+                        "delta": arguments,
+                    }))),
+                    Ok(self.item_done(output_index, json!({
+                        "id": id,
+                        "type": "function_call",
+                        "status": "completed",
+                        "name": name,
+                        "call_id": call_id,
+                        "arguments": arguments,
+                    }))),
+                ]
+            }
+            Output::Error(source) => vec![Err(RequestError::new(
+                RequestErrorKind::Other,
+            ).with_source(std::io::Error::other(source.to_owned())))],
+            Output::Raw(data) => vec![Ok(create_message_event(data))],
+        }
+    }
+
+    fn reasoning(
+        &mut self,
+        output_index: usize,
+        text: &str,
+        encrypted: Option<&str>,
+    ) -> Vec<Result<SseEvent, RequestError>> {
+        let id = format!("rs_{}", self.next());
+        let mut item = json!({"id": id, "type": "reasoning", "summary": []});
+        if let Some(encrypted) = encrypted {
+            item["encrypted_content"] = json!(encrypted);
+        }
+        vec![
+            Ok(self.item_added(output_index, json!({
+                "id": id,
+                "type": "reasoning",
+                "summary": [],
+            }))),
+            Ok(message(json!({
+                "type": "response.reasoning_text.delta",
+                "item_id": id,
+                "output_index": output_index,
+                "delta": text,
+            }))),
+            Ok(self.item_done(output_index, item)),
+        ]
+    }
+
+    fn item_added(&self, output_index: usize, item: Value) -> SseEvent {
+        message(json!({
+            "type": "response.output_item.added",
+            "output_index": output_index,
+            "item": item,
+        }))
+    }
+
+    fn item_done(&self, output_index: usize, item: Value) -> SseEvent {
+        message(json!({
+            "type": "response.output_item.done",
+            "output_index": output_index,
+            "item": item,
+        }))
+    }
+}
+
 fn request_body_value(req: &Request) -> serde_json::Value {
     let bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(&[]);
     serde_json::from_slice(bytes).unwrap()
@@ -40,18 +253,22 @@ async fn test_app_prompt_agent() {
     init_app(&mut app);
     let provider_id = app.selected_model().unwrap().0.id;
 
-    let events: Vec<Result<SseEvent, RequestError>> = vec![
-        Ok(SseEvent::Open),
-        Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
-        Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","status":"in_progress","role":"assistant","content":[]}}"#)),
-        Ok(create_message_event(r#"{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"delta":"Hello there, "}"#)),
-        Ok(create_message_event(r#"{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"delta":"how can I help?"}"#)),
-        Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Hello there, how can I help?"}]}}"#)),
-        Ok(create_message_event(r#"{"type":"response.completed","response":{"id":"resp-1","status":"completed","usage":{"input_tokens":12,"output_tokens":18,"total_tokens":30,"input_tokens_details":{"cached_tokens":4},"output_tokens_details":{"reasoning_tokens":7}}}}"#)),
-        Ok(create_message_event("[DONE]")),
-    ];
-    app.client_mut()
-        .add_response(URL, ResponseData::Sse(QueueStream::from(events)));
+    let mut fixture = Fixture::new();
+    fixture.add_response(&mut app, MockResponse {
+        outputs: &[
+            raw(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","status":"in_progress","role":"assistant","content":[]}}"#),
+            raw(r#"{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"delta":"Hello there, "}"#),
+            raw(r#"{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"delta":"how can I help?"}"#),
+            raw(r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Hello there, how can I help?"}]}}"#),
+        ],
+        usage: Some(Usage {
+            input_tokens: 12,
+            cached_input_tokens: 4,
+            output_tokens: 18,
+            reasoning_tokens: 7,
+            total_tokens: 30,
+        }),
+    });
 
     // Drive the terminal to input a prompt and submit it.
     submit_await(&mut app, "hello").await;
@@ -162,17 +379,11 @@ async fn test_system_prompt() {
     let agents_md = app.cwd().path().join("AGENTS.md");
     std::fs::write(&agents_md, "Always answer in lowercase.\n").unwrap();
 
-    app.client_mut().add_response(
-        URL,
-        ResponseData::Sse(QueueStream::from(vec![
-            Ok(SseEvent::Open),
-            Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","status":"in_progress","role":"assistant","content":[]}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"delta":"hello."}"#)),
-            Ok(create_message_event(r#"{"type":"response.completed","response":{"id":"resp-1","status":"completed"}}"#)),
-            Ok(create_message_event("[DONE]")),
-        ])),
-    );
+    let mut fixture = Fixture::new();
+    fixture.add_response(&mut app, MockResponse {
+        outputs: &[text("hello.")],
+        ..Default::default()
+    });
 
     submit_await(&mut app, "hello").await;
 
@@ -182,26 +393,23 @@ async fn test_system_prompt() {
     let body = request_body_value(&requests[0]);
     let canonical = std::fs::canonicalize(&agents_md).unwrap();
     let _session_id = app.query("/session/id").unwrap().as_i64().unwrap() as i32;
-    assert_eq!(
-        body["input"],
-        json!([
-            {
-                "type": "message",
-                "role": "system",
-                "content": format!(
-                    "\
-                        Harness: nagaicode/{}\n\
-                        \n\
-                        Instructions from {}:\n\
-                        Always answer in lowercase.\n\
-                    ",
-                    crate::VERSION,
-                    canonical.display(),
-                ),
-            },
-            {"type": "message", "role": "user", "content": "hello"},
-        ])
-    );
+    assert_eq!(body["input"], json!([
+        {
+            "type": "message",
+            "role": "system",
+            "content": format!(
+                "\
+                    Harness: nagaicode/{}\n\
+                    \n\
+                    Instructions from {}:\n\
+                    Always answer in lowercase.\n\
+                ",
+                crate::VERSION,
+                canonical.display(),
+            ),
+        },
+        {"type": "message", "role": "user", "content": "hello"},
+    ]));
 }
 
 #[tokio::test]
@@ -214,17 +422,14 @@ async fn test_agent_stream_error() {
     init_app(&mut app);
 
     // The stream fails mid-response after some output has been emitted.
-    app.client_mut().add_response(
-        URL,
-        ResponseData::Sse(QueueStream::from(vec![
-            Ok(SseEvent::Open),
-            Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","status":"in_progress","role":"assistant","content":[]}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"delta":"Hello"}"#)),
-            Err(RequestError::new(RequestErrorKind::Other)
-                .with_source(std::io::Error::other("network error"))),
-        ])),
-    );
+    let mut fixture = Fixture::new();
+    fixture.add_response(&mut app, MockResponse {
+        outputs: &[
+            text("Hello"),
+            error("network error"),
+        ],
+        ..Default::default()
+    });
 
     submit_await(&mut app, "hello").await;
 
@@ -321,21 +526,14 @@ async fn test_agent_history() {
 
     // First turn: the model streams a reasoning item followed by its answer.
     // Both are persisted to the session as separate items.
-    app.client_mut().add_response(
-        URL,
-        ResponseData::Sse(QueueStream::from(vec![
-            Ok(SseEvent::Open),
-            Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[]}}"#)),
-            Ok(create_message_event(r#"{"type":"response.reasoning_text.delta","item_id":"rs_1","output_index":0,"delta":"I should add."}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[]}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":1,"item":{"id":"msg_1","type":"message","status":"in_progress","role":"assistant","content":[]}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_text.delta","item_id":"msg_1","output_index":1,"delta":"The answer is 2."}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":1,"item":{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"The answer is 2."}]}}"#)),
-            Ok(create_message_event(r#"{"type":"response.completed","response":{"id":"resp-1","status":"completed"}}"#)),
-            Ok(create_message_event("[DONE]")),
-        ])),
-    );
+    let mut fixture = Fixture::new();
+    fixture.add_response(&mut app, MockResponse {
+        outputs: &[
+            reasoning("I should add."),
+            text("The answer is 2."),
+        ],
+        ..Default::default()
+    });
 
     submit_await(&mut app, "what is 1+1?").await;
 
@@ -345,7 +543,7 @@ async fn test_agent_history() {
     let items = Item::list_by_session(app.conn(), session_id).unwrap();
     assert_eq!(items.len(), 3);
     assert_eq!(items[0].content, ItemContent::UserText("what is 1+1?".to_owned()));
-    assert_eq!(items[1].upstream_id.as_deref(), Some("rs_1"));
+    assert_eq!(items[1].upstream_id.as_deref(), Some("rs_2"));
     assert_eq!(items[1].content, ItemContent::Reasoning(ReasoningContent {
         text: Some("I should add.".to_owned()),
         summary: None,
@@ -363,18 +561,10 @@ async fn test_agent_history() {
 
     // Second turn: the request must include the full conversation history,
     // with reasoning folded in where the interface supports it.
-    app.client_mut().add_response(
-        URL,
-        ResponseData::Sse(QueueStream::from(vec![
-            Ok(SseEvent::Open),
-            Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-2","status":"in_progress"}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_2","type":"message","status":"in_progress","role":"assistant","content":[]}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_text.delta","item_id":"msg_2","output_index":0,"delta":"You're welcome!"}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_2","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"You're welcome!"}]}}"#)),
-            Ok(create_message_event(r#"{"type":"response.completed","response":{"id":"resp-2","status":"completed"}}"#)),
-            Ok(create_message_event("[DONE]")),
-        ])),
-    );
+    fixture.add_response(&mut app, MockResponse {
+        outputs: &[text("You're welcome!")],
+        ..Default::default()
+    });
 
     submit_await(&mut app, "thanks!").await;
 
@@ -386,7 +576,7 @@ async fn test_agent_history() {
         json!([
             body["input"][0],
             {"type": "message", "role": "user", "content": "what is 1+1?"},
-            {"type": "reasoning", "id": "rs_1", "content": [{"type": "reasoning_text", "text": "I should add."}]},
+            {"type": "reasoning", "id": "rs_2", "content": [{"type": "reasoning_text", "text": "I should add."}]},
             {"type": "message", "role": "assistant", "content": "The answer is 2."},
             {"type": "message", "role": "user", "content": "thanks!"}
         ])
@@ -403,21 +593,14 @@ async fn test_agent_encrypted_reasoning() {
 
     // First turn: the encrypted content only appears on the completed item,
     // not on the added one.
-    app.client_mut().add_response(
-        URL,
-        ResponseData::Sse(QueueStream::from(vec![
-            Ok(SseEvent::Open),
-            Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[]}}"#)),
-            Ok(create_message_event(r#"{"type":"response.reasoning_text.delta","item_id":"rs_1","output_index":0,"delta":"I should add."}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"encrypted-blob"}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":1,"item":{"id":"msg_1","type":"message","status":"in_progress","role":"assistant","content":[]}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_text.delta","item_id":"msg_1","output_index":1,"delta":"The answer is 2."}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":1,"item":{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"The answer is 2."}]}}"#)),
-            Ok(create_message_event(r#"{"type":"response.completed","response":{"id":"resp-1","status":"completed"}}"#)),
-            Ok(create_message_event("[DONE]")),
-        ])),
-    );
+    let mut fixture = Fixture::new();
+    fixture.add_response(&mut app, MockResponse {
+        outputs: &[
+            encrypted_reasoning("I should add.", "encrypted-blob"),
+            text("The answer is 2."),
+        ],
+        ..Default::default()
+    });
 
     submit_await(&mut app, "what is 1+1?").await;
 
@@ -431,18 +614,10 @@ async fn test_agent_encrypted_reasoning() {
     }));
 
     // Second turn: the reasoning item is replayed with its encrypted content.
-    app.client_mut().add_response(
-        URL,
-        ResponseData::Sse(QueueStream::from(vec![
-            Ok(SseEvent::Open),
-            Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-2","status":"in_progress"}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_2","type":"message","status":"in_progress","role":"assistant","content":[]}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_text.delta","item_id":"msg_2","output_index":0,"delta":"You're welcome!"}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_2","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"You're welcome!"}]}}"#)),
-            Ok(create_message_event(r#"{"type":"response.completed","response":{"id":"resp-2","status":"completed"}}"#)),
-            Ok(create_message_event("[DONE]")),
-        ])),
-    );
+    fixture.add_response(&mut app, MockResponse {
+        outputs: &[text("You're welcome!")],
+        ..Default::default()
+    });
 
     submit_await(&mut app, "thanks!").await;
 
@@ -456,7 +631,7 @@ async fn test_agent_encrypted_reasoning() {
             {"type": "message", "role": "user", "content": "what is 1+1?"},
             {
                 "type": "reasoning",
-                "id": "rs_1",
+                "id": "rs_2",
                 "content": [{"type": "reasoning_text", "text": "I should add."}],
                 "encrypted_content": "encrypted-blob",
             },
@@ -477,31 +652,17 @@ async fn test_agent_tool_call_loop() {
 
     // First response: the model requests a tool call. The arguments stream in
     // as deltas and are only persisted once the item is done.
-    app.client_mut().add_response(
-        URL,
-        ResponseData::Sse(QueueStream::from(vec![
-            Ok(SseEvent::Open),
-            Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","type":"function_call","status":"in_progress","name":"sh","call_id":"call_1","arguments":""}}"#)),
-            Ok(create_message_event(r#"{"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"{\"command\": \"echo"}"#)),
-            Ok(create_message_event(r#"{"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":" 3\"}"}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"fc_1","type":"function_call","status":"completed","name":"sh","call_id":"call_1","arguments":"{\"command\": \"echo 3\"}"}}"#)),
-            Ok(create_message_event(r#"{"type":"response.completed","response":{"id":"resp-1","status":"completed"}}"#)),
-        ])),
-    );
+    let mut fixture = Fixture::new();
+    fixture.add_response(&mut app, MockResponse {
+        outputs: &[tool_call("sh", json!({"command": "echo 3"}))],
+        ..Default::default()
+    });
 
     // Second response: the model consumes the tool output and answers.
-    app.client_mut().add_response(
-        URL,
-        ResponseData::Sse(QueueStream::from(vec![
-            Ok(SseEvent::Open),
-            Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-2","status":"in_progress"}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_2","type":"message","status":"in_progress","role":"assistant","content":[]}}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_text.delta","item_id":"msg_2","output_index":0,"delta":"The answer is 3."}"#)),
-            Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_2","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"The answer is 3."}]}}"#)),
-            Ok(create_message_event(r#"{"type":"response.completed","response":{"id":"resp-2","status":"completed"}}"#)),
-        ])),
-    );
+    fixture.add_response(&mut app, MockResponse {
+        outputs: &[text("The answer is 3.")],
+        ..Default::default()
+    });
 
     submit_await(&mut app, "call the sh tool").await;
 
@@ -520,13 +681,13 @@ async fn test_agent_tool_call_loop() {
             {"type": "message", "role": "user", "content": "call the sh tool"},
             {
                 "type": "function_call",
-                "call_id": "call_1",
+                "call_id": "call_2",
                 "name": "sh",
                 "arguments": r#"{"command":"echo 3"}"#,
             },
             {
                 "type": "function_call_output",
-                "call_id": "call_1",
+                "call_id": "call_2",
                 "output": [
                     {"type": "input_text", "text": "stdout:\n3\n"},
                     {"type": "input_text", "text": "return code: 0"},
@@ -546,20 +707,20 @@ async fn test_agent_tool_call_loop() {
     assert_eq!(responses.len(), 2);
     assert_eq!(responses[0].upstream_id.as_deref(), Some("resp-1"));
     assert_eq!(responses[0].upstream_status.as_deref(), Some("completed"));
-    assert_eq!(responses[1].upstream_id.as_deref(), Some("resp-2"));
+    assert_eq!(responses[1].upstream_id.as_deref(), Some("resp-3"));
     assert_eq!(responses[1].upstream_status.as_deref(), Some("completed"));
 
     let items = Item::list_by_session(app.conn(), session_id).unwrap();
     assert_eq!(items.len(), 4);
     assert_eq!(items[0].content, ItemContent::UserText("call the sh tool".to_owned()));
-    assert_eq!(items[1].upstream_id.as_deref(), Some("fc_1"));
+    assert_eq!(items[1].upstream_id.as_deref(), Some("fc_2"));
     // Tool args and output survive the round trip through the database.
     assert_eq!(
         normalize_json(&items[1].query("/content").unwrap()),
         json!({
             "type": "tool_call",
             "tool_name": "sh",
-            "call_id": "call_1",
+            "call_id": "call_2",
             "args": { "command": "echo 3" },
             "completion": {
                 "renderer": "sh",
@@ -571,13 +732,13 @@ async fn test_agent_tool_call_loop() {
         })
     );
     // Completing a tool call also records a separate tool output item.
-    assert_eq!(items[2].upstream_id.as_deref(), Some("fc_1"));
+    assert_eq!(items[2].upstream_id.as_deref(), Some("fc_2"));
     assert_eq!(
         normalize_json(&items[2].query("/content").unwrap()),
         json!({
             "type": "tool_output",
             "tool_name": "sh",
-            "call_id": "call_1",
+            "call_id": "call_2",
             "args": { "command": "echo 3" },
             "completion": {
                 "renderer": "sh",
@@ -588,7 +749,7 @@ async fn test_agent_tool_call_loop() {
             },
         })
     );
-    assert_eq!(items[3].upstream_id.as_deref(), Some("msg_2"));
+    assert_eq!(items[3].upstream_id.as_deref(), Some("msg_4"));
     assert_eq!(items[3].content, ItemContent::ResponseText("The answer is 3.".to_owned()));
 }
 
@@ -610,33 +771,20 @@ async fn test_agent_parallel_tool_calls() {
         init_app(&mut app);
 
         // First response: the model requests two tool calls at once.
-        app.client_mut().add_response(
-            URL,
-            ResponseData::Sse(QueueStream::from(vec![
-                Ok(SseEvent::Open),
-                Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-1","status":"in_progress"}}"#)),
-                Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","type":"function_call","status":"in_progress","name":"sh","call_id":"call_1","arguments":""}}"#)),
-                Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"fc_1","type":"function_call","status":"completed","name":"sh","call_id":"call_1","arguments":"{\"command\": \"echo a\"}"}}"#)),
-                Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":1,"item":{"id":"fc_2","type":"function_call","status":"in_progress","name":"sh","call_id":"call_2","arguments":""}}"#)),
-                Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":1,"item":{"id":"fc_2","type":"function_call","status":"completed","name":"sh","call_id":"call_2","arguments":"{\"command\": \"echo b\"}"}}"#)),
-                Ok(create_message_event(r#"{"type":"response.completed","response":{"id":"resp-1","status":"completed"}}"#)),
-                Ok(create_message_event("[DONE]")),
-            ])),
-        );
+        let mut fixture = Fixture::new();
+        fixture.add_response(&mut app, MockResponse {
+            outputs: &[
+                tool_call("sh", json!({"command": "echo a"})),
+                tool_call("sh", json!({"command": "echo b"})),
+            ],
+            ..Default::default()
+        });
 
         // Second response: the model consumes both outputs and answers.
-        app.client_mut().add_response(
-            URL,
-            ResponseData::Sse(QueueStream::from(vec![
-                Ok(SseEvent::Open),
-                Ok(create_message_event(r#"{"type":"response.created","response":{"id":"resp-2","status":"in_progress"}}"#)),
-                Ok(create_message_event(r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_2","type":"message","status":"in_progress","role":"assistant","content":[]}}"#)),
-                Ok(create_message_event(r#"{"type":"response.output_text.delta","item_id":"msg_2","output_index":0,"delta":"Done."}"#)),
-                Ok(create_message_event(r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_2","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Done."}]}}"#)),
-                Ok(create_message_event(r#"{"type":"response.completed","response":{"id":"resp-2","status":"completed"}}"#)),
-                Ok(create_message_event("[DONE]")),
-            ])),
-        );
+        fixture.add_response(&mut app, MockResponse {
+            outputs: &[text("Done.")],
+            ..Default::default()
+        });
 
         submit_await(&mut app, "call two tools").await;
 
@@ -645,7 +793,7 @@ async fn test_agent_parallel_tool_calls() {
         assert_eq!(requests.len(), 2, "parallel = {parallel}");
         let body = request_body_value(&requests[1]);
         let input = body["input"].as_array().unwrap();
-        for call_id in ["call_1", "call_2"] {
+        for call_id in ["call_2", "call_3"] {
             assert!(
                 input.iter().any(|item|
                     item["type"] == json!("function_call_output")
@@ -672,8 +820,8 @@ async fn test_agent_parallel_tool_calls() {
         assert_eq!(
             outputs,
             vec![
-                ("call_1".to_owned(), "a\n".to_owned()),
-                ("call_2".to_owned(), "b\n".to_owned()),
+                ("call_2".to_owned(), "a\n".to_owned()),
+                ("call_3".to_owned(), "b\n".to_owned()),
             ],
             "parallel = {parallel}",
         );
