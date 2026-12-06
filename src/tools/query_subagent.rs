@@ -18,6 +18,7 @@ use crate::tools::{
     encode_output,
 };
 use crate::ui::render_item::{RenderItem, SystemRenderItem};
+use crate::ui::text::truncate_line;
 
 const DESCRIPTION: &str = "\
     Prompt a subagent with a task or query. Returns subagent's session ID and \
@@ -25,6 +26,8 @@ const DESCRIPTION: &str = "\
     passing the child_session_id parameter. When possible, spawn all subagents \
     at once to maximize parallelism.\
 ";
+
+const MAX_PROMPT_COLUMNS: usize = 30;
 
 #[derive(Debug, Deserialize)]
 struct QuerySubagentArgs {
@@ -194,8 +197,16 @@ impl ToolRenderer for QuerySubagentRenderer {
         "query_subagent"
     }
 
-    fn render_to_ui(&self, _info: &ToolRenderInfo) -> AnyResult<Box<dyn RenderItem>> {
-        Ok(Box::new(SystemRenderItem::new("Queried subagent")))
+    fn render_to_ui(&self, info: &ToolRenderInfo) -> AnyResult<Box<dyn RenderItem>> {
+        let args: QuerySubagentArgs = info.parse_args()?;
+        let output: QuerySubagentOutput = info.parse_output()?;
+        let prompt = args.prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+        let truncated = truncate_line(MAX_PROMPT_COLUMNS, &prompt).to_string();
+        let prompt = if truncated == prompt { prompt } else { format!("{truncated}...") };
+        Ok(Box::new(SystemRenderItem::new(format!(
+            "Query completed (subagent {}): {prompt}",
+            output.child_session_id,
+        ))))
     }
 
     fn render_to_model(&self, info: &ToolRenderInfo) -> AnyResult<InterfaceToolOutput> {
@@ -213,5 +224,49 @@ impl ToolRenderer for QuerySubagentRenderer {
             }));
         }
         Ok(InterfaceToolOutput { content })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    fn info<'a>(args: &'a Value, output: &'a Value) -> ToolRenderInfo<'a> {
+        ToolRenderInfo { tool_name: "query_subagent", cwd: Path::new(""), args, output }
+    }
+
+    fn render(args: &Value) -> Value {
+        let output = json!({ "child_session_id": 7, "prompt_id": 1, "response": [] });
+        QuerySubagentRenderer
+            .render_to_ui(&info(args, &output))
+            .unwrap()
+            .query("/value")
+            .unwrap()
+    }
+
+    #[test]
+    fn test_render_ui_30_char_prompt() {
+        let args = json!({
+            "prompt": "012345678901234567890123456789",
+            "child_session_id": null,
+        });
+        assert_eq!(
+            render(&args),
+            json!("Query completed (subagent 7): 012345678901234567890123456789"),
+        );
+    }
+
+    #[test]
+    fn test_render_ui_31_char_prompt() {
+        let args = json!({
+            "prompt": "0123456789012345678901234567890",
+            "child_session_id": null,
+        });
+        assert_eq!(
+            render(&args),
+            json!("Query completed (subagent 7): 012345678901234567890123456789..."),
+        );
     }
 }
