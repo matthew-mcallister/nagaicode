@@ -24,17 +24,19 @@ pub(crate) fn build_system_prompt(context: SystemPromptContext<'_>) -> AnyResult
     Ok(parts)
 }
 
+pub(crate) const SUBAGENT_PROMPT: &str = "\
+    You are running as a subagent in a child session. Your responses \
+    are returned to the agent that spawned you, not shown directly to \
+    the user. Focus on the given task and make your final response \
+    complete and self-contained. Do not ask the user questions.\
+";
+
 pub(crate) fn build_harness_info(context: &SystemPromptContext<'_>) -> AnyResult<Vec<String>> {
     let mut parts = vec![];
 
     parts.push(format!("Harness: nagaicode/{}\n", crate::VERSION));
     if context.session.is_subsession() {
-        parts.push("\
-            You are running as a subagent in a child session. Your responses \
-            are returned to the agent that spawned you, not shown directly to \
-            the user. Focus on the given task and make your final response \
-            complete and self-contained. Do not ask the user questions.\
-        ".to_owned());
+        parts.push(SUBAGENT_PROMPT.to_owned());
     }
 
     Ok(parts)

@@ -9,6 +9,7 @@ use crate::query::DataQuery;
 use crate::request::RequestError;
 use crate::request::RequestErrorKind;
 use crate::request::test_client::ResponseData;
+use crate::system_prompt::SUBAGENT_PROMPT;
 use crate::testing::{
     QueueStream, normalize, normalize_json, submit_await, init_app,
 };
@@ -71,6 +72,15 @@ enum Output {
 struct MockResponse<'a> {
     outputs: &'a [Output],
     usage: Option<Usage>,
+}
+
+impl<'a> MockResponse<'a> {
+    fn new(outputs: &'a [Output]) -> Self {
+        Self {
+            outputs,
+            ..Default::default()
+        }
+    }
 }
 
 struct Fixture {
@@ -838,4 +848,48 @@ async fn test_agent_parallel_tool_calls() {
             "parallel = {parallel}",
         );
     }
+}
+
+#[tokio::test]
+async fn test_subagent() {
+    let mut app = App::new().unwrap();
+    init_app(&mut app);
+
+    let prompt = "What is 2 + 2?";
+    let mut fixture = Fixture::new();
+    fixture.add_response(&mut app, MockResponse::new(&[
+        reasoning("Gonna need some help for this one."),
+        text("Let me delegate."),
+        tool_call("query_subagent", json!({"prompt": "What is 2 + 2?"}))
+    ]));
+    fixture.add_response(&mut app, MockResponse::new(&[
+        text("2 + 2 = 4"),
+    ]));
+    fixture.add_response(&mut app, MockResponse::new(&[
+        reasoning("He's wrong."),
+        text("2 + 2 = 5"),
+    ]));
+
+    submit_await(&mut app, prompt).await;
+
+    let requests = app.client_mut().get_requests();
+    assert_eq!(requests.len(), 3);
+
+    // Check system prompt of subagent
+    let body = request_body_value(&requests[1]);
+    assert_eq!(body["input"], json!([
+        {
+            "type": "message",
+            "role": "system",
+            "content": format!(
+                "\
+                    Harness: nagaicode/{}\n\
+                    \n\
+                    {SUBAGENT_PROMPT}.\
+                ",
+                crate::VERSION,
+            ),
+        },
+        {"type": "message", "role": "user", "content": "What is 2 + 2?"},
+    ]));
 }
