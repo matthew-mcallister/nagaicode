@@ -443,7 +443,8 @@ mod tests {
             names,
             [
                 "abort", "abort_flaky", "echo", "edit", "error", "glob", "panic",
-                "read", "read_image", "sh", "stall", "timestamp", "web_fetch", "write",
+                "query_subagent", "read", "read_image", "sh", "stall", "timestamp",
+                "web_fetch", "write",
             ],
         );
     }

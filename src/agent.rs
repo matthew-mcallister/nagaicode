@@ -7,7 +7,7 @@ use crate::model::Model;
 use crate::provider::Provider;
 use crate::session::Session;
 use crate::task::{Task, TaskContext};
-use self::create_prompt::CreatePrompt;
+pub(crate) use self::create_prompt::CreatePrompt;
 use self::execute_tool_call::ExecuteToolCall;
 use self::stream_response::StreamResponse;
 
@@ -71,11 +71,16 @@ impl Agent {
         }
     }
 
-    /// Runs the model/tool loop until the model stops requesting tools.
+    /// Adds the prompt to the session, then runs the model/tool loop.
     async fn process(self, context: &mut TaskContext) -> AnyResult<()> {
         context
             .subtask(CreatePrompt::new(self.session.id, &self.prompt))
             .await?;
+        self.run_loop(context).await
+    }
+
+    /// Runs the model/tool loop until the model stops requesting tools.
+    pub(crate) async fn run_loop(self, context: &mut TaskContext) -> AnyResult<()> {
         let mut turn_id = None;
         loop {
             let (next_turn_id, response_id) = context

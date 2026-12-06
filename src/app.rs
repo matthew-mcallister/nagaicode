@@ -725,6 +725,10 @@ impl App {
         Ok(())
     }
 
+    fn is_current_session(&self, session_id: i32) -> bool {
+        self.session.as_ref().is_none_or(|session| session.id == session_id)
+    }
+
     pub(crate) async fn process_event(&mut self, event: AppEvent) {
         let res = match event {
             AppEvent::SubmitPrompt(cmd) => self.process_command(&cmd).await,
@@ -748,13 +752,17 @@ impl App {
                 Ok(())
             }
             AppEvent::DbItemCreated { item } => {
-                if let Some(item) = Item::from_row(&item) {
+                if self.is_current_session(item.session_id)
+                    && let Some(item) = Item::from_row(&item)
+                {
                     self.chat.handle_update(Update::ItemCreated { item: &item });
                 }
                 Ok(())
             }
             AppEvent::DbItemUpdated { item } => {
-                if let Some(item) = Item::from_row(&item) {
+                if self.is_current_session(item.session_id)
+                    && let Some(item) = Item::from_row(&item)
+                {
                     self.chat.handle_update(Update::ItemUpdated { item: &item });
                 }
                 Ok(())
@@ -804,11 +812,15 @@ impl App {
                 Ok(())
             }
             AppEvent::ItemCreated { item } => {
-                self.chat.handle_update(Update::ItemCreated { item: &item });
+                if self.is_current_session(item.session_id) {
+                    self.chat.handle_update(Update::ItemCreated { item: &item });
+                }
                 Ok(())
             }
             AppEvent::ItemUpdated { item } => {
-                self.chat.handle_update(Update::ItemUpdated { item: &item });
+                if self.is_current_session(item.session_id) {
+                    self.chat.handle_update(Update::ItemUpdated { item: &item });
+                }
                 Ok(())
             }
         };

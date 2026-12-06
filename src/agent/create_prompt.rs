@@ -20,8 +20,8 @@ impl CreatePrompt {
         }
     }
 
-    async fn process(self, context: &mut TaskContext) -> AnyResult<()> {
-        let events: AnyResult<_> = context.db_connection()?.transaction(|conn| {
+    async fn process(self, context: &mut TaskContext) -> AnyResult<i32> {
+        let result: AnyResult<_> = context.db_connection()?.transaction(|conn| {
             let session_id = self.session_id;
             let turn = Turn::create(conn, session_id, TurnType::User, None, None, None)?;
             let item = Item::create(conn, NewItem {
@@ -33,19 +33,21 @@ impl CreatePrompt {
                 seqno: None,
                 content: ItemContent::UserText(self.prompt.clone()),
             })?;
-            Ok(vec![AppEvent::ItemCreated { item }])
+            let item_id = item.id;
+            Ok((item_id, vec![AppEvent::ItemCreated { item }]))
         });
-        for event in events? {
+        let (item_id, events) = result?;
+        for event in events {
             context.send(event);
         }
-        Ok(())
+        Ok(item_id)
     }
 }
 
 impl Task for CreatePrompt {
-    type Output = AnyResult<()>;
+    type Output = AnyResult<i32>;
 
-    async fn run(self, context: &mut TaskContext) -> AnyResult<()> {
+    async fn run(self, context: &mut TaskContext) -> AnyResult<i32> {
         self.process(context).await
     }
 }

@@ -24,6 +24,7 @@ use crate::ui::render_item::{ErrorRenderItem, SystemRenderItem, RenderItem};
 
 pub mod edit;
 pub mod glob;
+pub mod query_subagent;
 pub mod read;
 pub mod read_image;
 pub mod sh;
@@ -154,6 +155,14 @@ impl<'a> ToolCallInfo<'a> {
         self.input
     }
 
+    pub(crate) fn context(&self) -> &TaskContext {
+        self.context
+    }
+
+    pub(crate) fn agent(&self) -> Option<&AgentContext> {
+        self.agent
+    }
+
     pub fn cwd(&self) -> &Path {
         self.context.cwd()
     }
@@ -209,6 +218,7 @@ impl ToolRegistry {
         this.register(Box::new(write::WriteTool::new(args)));
         this.register(Box::new(glob::GlobTool::new(args)));
         this.register(Box::new(web_fetch::WebFetchTool::new(args)));
+        this.register(Box::new(query_subagent::QuerySubagentTool::new(args)));
 
         // Builtin renderers
         this.register_renderer(Box::new(UnknownRenderer));
@@ -219,6 +229,7 @@ impl ToolRegistry {
         this.register_renderer(Box::new(write::WriteRenderer));
         this.register_renderer(Box::new(glob::GlobRenderer));
         this.register_renderer(Box::new(web_fetch::WebFetchRenderer));
+        this.register_renderer(Box::new(query_subagent::QuerySubagentRenderer));
         this.register_renderer(Box::new(McpRenderer));
 
         this
@@ -489,14 +500,14 @@ mod tests {
         let registry = app.tool_registry();
         let mut names: Vec<String> = registry.list_tools().iter().map(|t| t.name().to_owned()).collect();
         names.sort();
-        assert_eq!(names, ["edit", "glob", "read", "read_image", "sh", "web_fetch", "write"]);
+        assert_eq!(names, ["edit", "glob", "query_subagent", "read", "read_image", "sh", "web_fetch", "write"]);
 
         let mut names: Vec<_> = registry.list_tool_infos()
             .into_iter()
             .map(|info| info.name)
             .collect();
         names.sort();
-        assert_eq!(names, &["edit", "glob", "read", "read_image", "sh", "web_fetch", "write"]);
+        assert_eq!(names, &["edit", "glob", "query_subagent", "read", "read_image", "sh", "web_fetch", "write"]);
     }
 
     #[test]
@@ -507,7 +518,7 @@ mod tests {
         let tools = registry.query("/tools").unwrap();
         let mut names: Vec<&str> = tools.as_object().unwrap().keys().map(|s| s.as_str()).collect();
         names.sort();
-        assert_eq!(names, ["edit", "glob", "read", "read_image", "sh", "web_fetch", "write"]);
+        assert_eq!(names, ["edit", "glob", "query_subagent", "read", "read_image", "sh", "web_fetch", "write"]);
 
         assert_eq!(registry.query("/tools/sh/name").unwrap(), json!("sh"));
         assert_eq!(registry.query("/tools/sh/renderer").unwrap(), json!("sh"));
@@ -516,7 +527,7 @@ mod tests {
         let renderers = registry.query("/renderers").unwrap();
         let mut names: Vec<&str> = renderers.as_object().unwrap().keys().map(|s| s.as_str()).collect();
         names.sort();
-        assert_eq!(names, ["edit", "glob", "mcp", "read", "read_image", "sh", "unknown", "web_fetch", "write"]);
+        assert_eq!(names, ["edit", "glob", "mcp", "query_subagent", "read", "read_image", "sh", "unknown", "web_fetch", "write"]);
         assert_eq!(registry.query("/renderers/sh/name").unwrap(), json!("sh"));
 
         assert!(matches!(registry.query("/tools/missing"), Err(QueryError::InvalidField(_))));

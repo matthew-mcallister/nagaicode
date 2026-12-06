@@ -882,11 +882,9 @@ async fn test_subagent() {
             "type": "message",
             "role": "system",
             "content": format!(
-                "\
-                    Harness: nagaicode/{}\n\
-                    \n\
-                    {SUBAGENT_PROMPT}.\
-                ",
+                "Harness: nagaicode/{}\n\
+                \n\
+                {SUBAGENT_PROMPT}\n",
                 crate::VERSION,
             ),
         },
