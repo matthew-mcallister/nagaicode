@@ -36,9 +36,8 @@ impl StreamResponse {
 
         let mut conn = context.db_connection()?;
         let history = Item::list_by_session(&mut conn, self.session.id)?;
-        // TODO: This should be done once at session create time, *not* at inference time
         let system_prompt_parts = build_system_prompt(SystemPromptContext {
-            _session: &self.session,
+            session: &self.session,
             cwd: context.cwd(),
             _dirs: context.dirs(),
         })?;
