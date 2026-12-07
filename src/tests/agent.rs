@@ -386,7 +386,8 @@ async fn test_system_prompt() {
 
     init_app(&mut app);
 
-    let agents_md = app.cwd().path().join("AGENTS.md");
+    let cwd = app.cwd().path().to_path_buf();
+    let agents_md = cwd.join("AGENTS.md");
     std::fs::write(&agents_md, "Always answer in lowercase.\n").unwrap();
 
     let mut fixture = Fixture::new();
@@ -410,11 +411,13 @@ async fn test_system_prompt() {
             "content": format!(
                 "\
                     Harness: nagaicode/{}\n\
+                    Current working directory: {}\n\
                     \n\
                     Instructions from {}:\n\
                     Always answer in lowercase.\n\
                 ",
                 crate::VERSION,
+                cwd.display(),
                 canonical.display(),
             ),
         },
@@ -876,6 +879,7 @@ async fn test_subagent() {
     assert_eq!(requests.len(), 3);
 
     // Check system prompt of subagent
+    let cwd = app.cwd().path().to_path_buf();
     let body = request_body_value(&requests[1]);
     assert_eq!(body["input"], json!([
         {
@@ -883,9 +887,11 @@ async fn test_subagent() {
             "role": "system",
             "content": format!(
                 "Harness: nagaicode/{}\n\
+                Current working directory: {}\n\
                 \n\
                 {SUBAGENT_PROMPT}\n",
                 crate::VERSION,
+                cwd.display(),
             ),
         },
         {"type": "message", "role": "user", "content": "What is 2 + 2?"},

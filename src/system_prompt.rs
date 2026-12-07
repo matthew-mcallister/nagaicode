@@ -34,7 +34,12 @@ pub(crate) const SUBAGENT_PROMPT: &str = "\
 pub(crate) fn build_harness_info(context: &SystemPromptContext<'_>) -> AnyResult<Vec<String>> {
     let mut parts = vec![];
 
-    parts.push(format!("Harness: nagaicode/{}\n", crate::VERSION));
+    parts.push(format!(
+        "Harness: nagaicode/{}\n\
+        Current working directory: {}\n",
+        crate::VERSION,
+        context.cwd.display(),
+    ));
     if context.session.is_subsession() {
         parts.push(SUBAGENT_PROMPT.to_owned());
     }

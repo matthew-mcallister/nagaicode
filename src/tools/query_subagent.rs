@@ -28,7 +28,7 @@ const DESCRIPTION: &str = "\
     at once to maximize parallelism.\
 ";
 
-const MAX_PROMPT_COLUMNS: usize = 60;
+const MAX_PROMPT_COLUMNS: usize = 45;
 
 fn render_prompt(prompt: &str) -> String {
     let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -263,26 +263,32 @@ mod tests {
     }
 
     #[test]
-    fn test_render_ui_30_char_prompt() {
+    fn test_render_ui_prompt() {
         let args = json!({
-            "prompt": "012345678901234567890123456789",
+            "prompt": "012345678901234567890123456789012345678901234",
             "child_session_id": null,
         });
         assert_eq!(
             render(&args),
-            json!("Query completed (subagent 7): 012345678901234567890123456789"),
+            json!(
+                "[Subagent 7] completed query: \
+                012345678901234567890123456789012345678901234"
+            ),
         );
     }
 
     #[test]
-    fn test_render_ui_31_char_prompt() {
+    fn test_render_ui_prompt_truncated() {
         let args = json!({
-            "prompt": "0123456789012345678901234567890",
+            "prompt": "0123456789012345678901234567890123456789012345",
             "child_session_id": null,
         });
         assert_eq!(
             render(&args),
-            json!("Query completed (subagent 7): 012345678901234567890123456789..."),
+            json!(
+                "[Subagent 7] completed query: \
+                012345678901234567890123456789012345678901234..."
+            ),
         );
     }
 }
