@@ -69,15 +69,19 @@ pub enum AppEvent {
     CommandPrompt(String),
     /// Output of a host command, rendered after its prompt.
     CommandOutput(String),
+    /// Fired when an unvalidated item is committed to the DB.
     DbItemCreated {
         item: DbItem,
     },
+    /// Fired when an unvalidated item is committed to the DB.
     DbItemUpdated {
         item: DbItem,
     },
+    /// Fired when a validated item is committed to the DB.
     ItemCreated {
         item: Item,
     },
+    /// Fired when a validated item is committed to the DB.
     ItemUpdated {
         item: Item,
     },
@@ -89,6 +93,8 @@ pub enum AppEvent {
     Interrupt,
     /// The active task was canceled.
     Interrupted,
+    /// Report a status message from a background task.
+    SystemMessage(String),
     /// Report an error from a background task.
     ErrorMessage(String),
     /// A task has started running.
@@ -774,6 +780,10 @@ impl App {
             }
             AppEvent::Interrupted => {
                 self.chat.handle_update(Update::SystemMessage("Interrupted."));
+                Ok(())
+            }
+            AppEvent::SystemMessage(msg) => {
+                self.chat.handle_update(Update::SystemMessage(&msg));
                 Ok(())
             }
             AppEvent::ErrorMessage(msg) => {

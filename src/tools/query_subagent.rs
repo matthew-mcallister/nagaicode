@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::agent::Agent;
+use crate::app::AppEvent;
 use crate::error::AnyResult;
 use crate::interface::ToolOutputContent;
 use crate::item::{Item, ItemContent, ToolRenderInfo};
@@ -27,7 +28,17 @@ const DESCRIPTION: &str = "\
     at once to maximize parallelism.\
 ";
 
-const MAX_PROMPT_COLUMNS: usize = 30;
+const MAX_PROMPT_COLUMNS: usize = 60;
+
+fn render_prompt(prompt: &str) -> String {
+    let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated = truncate_line(MAX_PROMPT_COLUMNS, &prompt).to_string();
+    if truncated == prompt {
+        prompt
+    } else {
+        format!("{truncated}...")
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct QuerySubagentArgs {
@@ -120,6 +131,13 @@ impl Tool for QuerySubagentTool {
             };
             let prompt_id = prompt.id;
 
+            let message = if args.child_session_id.is_some() { "queried" } else { "spawned" };
+            context.send(AppEvent::SystemMessage(format!(
+                "[Subagent {}] {}: {}",
+                child_session.id,
+                message,
+                render_prompt(prompt.content.as_user_text().unwrap()),
+            )));
             let subagent = Agent::new(
                 child_session.clone(),
                 agent.provider().clone(),
@@ -200,11 +218,9 @@ impl ToolRenderer for QuerySubagentRenderer {
     fn render_to_ui(&self, info: &ToolRenderInfo) -> AnyResult<Box<dyn RenderItem>> {
         let args: QuerySubagentArgs = info.parse_args()?;
         let output: QuerySubagentOutput = info.parse_output()?;
-        let prompt = args.prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-        let truncated = truncate_line(MAX_PROMPT_COLUMNS, &prompt).to_string();
-        let prompt = if truncated == prompt { prompt } else { format!("{truncated}...") };
+        let prompt = render_prompt(&args.prompt);
         Ok(Box::new(SystemRenderItem::new(format!(
-            "Query completed (subagent {}): {prompt}",
+            "[Subagent {}] completed query: {prompt}",
             output.child_session_id,
         ))))
     }

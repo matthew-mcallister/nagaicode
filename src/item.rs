@@ -376,6 +376,13 @@ pub enum ItemContent {
 }
 
 impl ItemContent {
+    pub(crate) fn as_user_text(&self) -> Option<&str> {
+        match self {
+            Self::UserText(s) => Some(s),
+            _ => None,
+        }
+    }
+
     pub fn as_tool_call(&self) -> Option<&ToolCallContent> {
         match self {
             Self::ToolCall(content) => Some(content),
