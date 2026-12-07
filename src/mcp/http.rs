@@ -103,7 +103,8 @@ impl McpClient {
                         let now = Instant::now();
                         let max_time = 1 << i;
                         hasher.write_u64(i);
-                        let sleep_time = hasher.finish() as f64 % max_time as f64;
+                        let x = hasher.finish() as f64 / const { 2.0 * (1 << 63) as f64 };
+                        let sleep_time = x * max_time as f64;
                         let sleep_time = Duration::from_secs_f64(sleep_time).min(deadline - now);
                         tokio::time::sleep(sleep_time).await;
                         continue;
