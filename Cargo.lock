@@ -1273,6 +1273,7 @@ dependencies = [
  "markdown",
  "mime",
  "nglob",
+ "rand",
  "reqwest",
  "reqwest-eventsource",
  "serde",

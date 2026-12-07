@@ -1,13 +1,12 @@
-use std::hash::Hasher;
 use std::path::Path;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use fnv::FnvHasher;
 use futures::future::BoxFuture;
 use hyper::Method;
 use log::{error, trace};
+use rand::RngExt;
 use reqwest::Request;
 use serde_json::Map;
 use tokio::process::Command;
@@ -76,7 +75,6 @@ impl McpClient {
         &self,
         request: TransportRequest,
     ) -> Result<Option<ResponseBody>, TransportError> {
-        let mut hasher = FnvHasher::with_key(1); // FIXME
         let TransportRequest { method, params, notification, timeout, retry } = request;
         let deadline = Instant::now() + timeout;
         let mut request = JsonRpcRequest {
@@ -102,8 +100,7 @@ impl McpClient {
                         // Sleep with random exponential backoff
                         let now = Instant::now();
                         let max_time = 1 << i;
-                        hasher.write_u64(i);
-                        let x = hasher.finish() as f64 / const { 2.0 * (1 << 63) as f64 };
+                        let x: f64 = rand::rng().random();
                         let sleep_time = x * max_time as f64;
                         let sleep_time = Duration::from_secs_f64(sleep_time).min(deadline - now);
                         tokio::time::sleep(sleep_time).await;
