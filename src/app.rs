@@ -536,7 +536,7 @@ impl App {
             return Err(anyhow!("no session with id {session_id}"));
         };
         if session.is_subsession() {
-            return Err(anyhow!("cannot switch to subsession {session_id}"));
+            return Err(anyhow!("cannot switch to session {session_id}: is a subagent session"));
         }
         let items = Item::list_by_session(&mut self.conn, session_id)?;
         self.clear_session().await?;
