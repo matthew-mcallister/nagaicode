@@ -21,6 +21,7 @@ fn create_app_dir(base_dir: &Path) -> AnyResult<PathBuf> {
 
 #[derive(Debug)]
 pub struct Dirs {
+    config: AppDir,
     data: AppDir,
     #[allow(dead_code)]
     temp: AppDir,
@@ -34,7 +35,7 @@ impl Dirs {
     }
 
     pub(crate) fn config(&self) -> &Path {
-        &self.data // FIXME
+        &self.config
     }
 
     pub(crate) fn data(&self) -> &Path {
@@ -51,6 +52,9 @@ impl Dirs {
 fn get_dirs() -> AnyResult<Dirs> {
     use anyhow::anyhow;
 
+    let base = dirs::config_dir().ok_or_else(|| anyhow!("xdg config dir not available"))?;
+    let config = create_app_dir(&base)?;
+
     let base = dirs::data_dir().ok_or_else(|| anyhow!("xdg data dir not available"))?;
     let data = create_app_dir(&base)?;
 
@@ -58,6 +62,7 @@ fn get_dirs() -> AnyResult<Dirs> {
     let temp = create_app_dir(&base)?;
 
     Ok(Dirs {
+        config,
         data,
         temp,
     })
@@ -68,6 +73,7 @@ fn get_dirs() -> AnyResult<Dirs> {
 #[cfg(test)]
 fn get_dirs() -> AnyResult<Dirs> {
     Ok(Dirs {
+        config: AppDir::new(),
         data: AppDir::new(),
         temp: AppDir::new(),
     })
@@ -168,7 +174,7 @@ mod tests {
     fn test_load() {
         let dirs = Dirs::new().unwrap();
         std::fs::write(
-            dirs.data().join(CONFIG_FILE_NAME),
+            dirs.config().join(CONFIG_FILE_NAME),
             r#"
                 [agent]
                 parallel_tool_calls = false

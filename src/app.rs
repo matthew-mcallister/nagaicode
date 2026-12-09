@@ -132,7 +132,7 @@ impl Environment {
     pub(crate) fn write_config(&mut self, config: &Config) -> AnyResult<()> {
         let content = toml::to_string(config)?;
         std::fs::write(
-            self.dirs.data().join(crate::config::CONFIG_FILE_NAME),
+            self.dirs.config().join(crate::config::CONFIG_FILE_NAME),
             content,
         )?;
         Ok(())
