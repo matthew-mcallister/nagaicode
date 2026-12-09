@@ -254,6 +254,8 @@ pub fn render_prompt(
         return Vec::new();
     }
     let style = Style::new(theme.text_base, theme.bg_prompt);
+    let marks_style = Style::new(theme.text_scroll_bar_focused, theme.bg_prompt);
+    let header_style = Style::new(theme.text_header, theme.bg_prompt);
 
     let make_padding = || {
         let mut s = StyledString::new(style, width + 4);
@@ -261,7 +263,17 @@ pub fn render_prompt(
         s
     };
 
-    let mut rows = vec![make_padding()];
+    let mut header = StyledString::new(style, width + 4);
+    header.push("  ", 2);
+    header.set_style(marks_style);
+    header.push("░░░░▒▓██ ", 9);
+    header.set_style(header_style);
+    header.push("You", 3);
+    header.set_style(style);
+    header.pad_to_width(width - 2);
+    header.push("  ", 2);
+
+    let mut rows = vec![make_padding(), header, make_padding()];
     rows.extend(content.lines().flat_map(|line| {
         wrap_line(width - 4, line).into_iter().map(|row| {
             let mut s = StyledString::new(style, width + 4);
@@ -431,8 +443,15 @@ mod tests {
 
     #[test]
     fn test_render_prompt() {
+        use crate::ui::style::UpdateStyle;
+
         let theme = &THEME_DARK;
         let prompt_style = Style::new(theme.text_base, theme.bg_prompt);
+        let marks_style = Style::new(theme.text_scroll_bar_focused, theme.bg_prompt);
+        let header_style = Style::new(theme.text_header, theme.bg_prompt);
+        let to_marks = UpdateStyle(prompt_style, marks_style);
+        let to_header = UpdateStyle(marks_style, header_style);
+        let to_prompt = UpdateStyle(header_style, prompt_style);
 
         fn render(content: &str, width: usize) -> String {
             let mut lines = super::render_prompt(&THEME_DARK, width, content);
@@ -440,22 +459,16 @@ mod tests {
         }
 
         assert_eq!(
-            render("hello", 14),
-            format!(
-                "{prompt_style}              \n{prompt_style}  hello       \n{prompt_style}              "
-            )
+            render("hello", 20),
+            format!("{prompt_style}                    \n{prompt_style}  {to_marks}░░░░▒▓██ {to_header}You{to_prompt}      \n{prompt_style}                    \n{prompt_style}  hello             \n{prompt_style}                    ")
         );
         assert_eq!(
-            render("foo\nbar", 12),
-            format!(
-                "{prompt_style}            \n{prompt_style}  foo       \n{prompt_style}  bar       \n{prompt_style}            "
-            )
+            render("foo\nbar", 16),
+            format!("{prompt_style}                \n{prompt_style}  {to_marks}░░░░▒▓██ {to_header}You{to_prompt}  \n{prompt_style}                \n{prompt_style}  foo           \n{prompt_style}  bar           \n{prompt_style}                ")
         );
         assert_eq!(
-            render("hello world", 12),
-            format!(
-                "{prompt_style}            \n{prompt_style}  hello     \n{prompt_style}  world     \n{prompt_style}            "
-            )
+            render("hello world foo", 16),
+            format!("{prompt_style}                \n{prompt_style}  {to_marks}░░░░▒▓██ {to_header}You{to_prompt}  \n{prompt_style}                \n{prompt_style}  hello world   \n{prompt_style}  foo           \n{prompt_style}                ")
         );
         assert_eq!(render("", 8), "");
     }
