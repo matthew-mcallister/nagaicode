@@ -2,3 +2,5 @@ target/
 
 AGENTS.md
 .vscode
+.agents
+.claude
