@@ -63,6 +63,8 @@ fn get_dirs() -> AnyResult<Dirs> {
     })
 }
 
+// FIXME: This mocking is actually not strict enough, as an AGENTS.md file or
+// .agents folder located above the temp dir will get loaded in unit tests.
 #[cfg(test)]
 fn get_dirs() -> AnyResult<Dirs> {
     Ok(Dirs {

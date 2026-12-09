@@ -38,6 +38,7 @@ use crate::request::DefaultClient;
 use crate::item::DbItem;
 use crate::session::{Session, append_prompt, create_session};
 use crate::settings::{ModelRef, Settings};
+use crate::skills::{SkillRegistry, SkillsContext};
 use crate::task::{Task, TaskContext, TaskError, TaskHandle, Tid};
 use crate::terminal::{DefaultTerminal, Terminal};
 use crate::tools::{ToolCreateArgs, ToolRegistry};
@@ -155,6 +156,7 @@ pub struct App {
     session: Option<Session>,
     rewind_item_id: Option<i32>,
     tool_registry: Arc<ToolRegistry>,
+    skill_registry: Arc<SkillRegistry>,
     // Channel for async events
     send: UnboundedSender<AppEvent>,
     recv: UnboundedReceiver<AppEvent>,
@@ -192,6 +194,10 @@ impl App {
         let mut conn = crate::db::open(&db_url)?;
         let cwd = Arc::new(crate::cwd::cwd());
         let tool_registry = Arc::new(ToolRegistry::new(&ToolCreateArgs));
+        let skill_registry = Arc::new(SkillRegistry::load(&SkillsContext {
+            cwd: &cwd,
+            dirs: &dirs,
+        }));
         let ui = UiContext::new(Arc::clone(&tool_registry), Arc::clone(&cwd));
         let mut chat = Chat::new(&ui, w, h, theme);
         chat.handle_update(Update::SystemMessage(WELCOME));
@@ -217,6 +223,7 @@ impl App {
             session: None,
             rewind_item_id: None,
             tool_registry,
+            skill_registry,
             send,
             recv,
             tid_counter: Arc::new(AtomicU64::new(0)),

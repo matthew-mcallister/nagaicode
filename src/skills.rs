@@ -6,11 +6,14 @@ use fnv::FnvHashMap;
 use log::warn;
 use serde::Deserialize;
 
+use crate::config::Dirs;
 use crate::error::AnyResult;
 
 const DELIMITER: &str = "---";
 const SKILL_FILE_NAME: &str = "SKILL.md";
 const MAX_DEPTH: usize = 10;
+const SKILL_BASE_DIRS: [&str; 2] = [".agents", ".claude"];
+const SKILL_SUBDIRS: [&str; 2] = ["skills", "skill"];
 
 const NAME_MAX_LEN: usize = 64;
 const DESCRIPTION_MAX_LEN: usize = 1024;
@@ -100,9 +103,42 @@ pub(crate) struct SkillRegistry {
     skills: FnvHashMap<String, Skill>,
 }
 
+pub(crate) struct SkillsContext<'a> {
+    pub(crate) cwd: &'a Path,
+    pub(crate) dirs: &'a Dirs,
+}
+
 impl SkillRegistry {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn load(context: &SkillsContext<'_>) -> Self {
+        let mut registry = Self::new();
+
+        // Load skills dirs in current dir and all ancestors
+        let mut dir = Some(context.cwd);
+        while let Some(current) = dir {
+            for base in SKILL_BASE_DIRS {
+                for name in SKILL_SUBDIRS {
+                    registry.load_skill_dir_if_exists(&current.join(base).join(name));
+                }
+            }
+            dir = current.parent();
+        }
+
+        // Load global skills from config dir
+        for name in SKILL_SUBDIRS {
+            registry.load_skill_dir_if_exists(&context.dirs.config().join(name));
+        }
+
+        registry
+    }
+
+    fn load_skill_dir_if_exists(&mut self, path: &Path) {
+        if path.is_dir() {
+            self.load_skill_dir(path);
+        }
     }
 
     /// Looks for skill files in a given base directory and recurses into
@@ -187,7 +223,8 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{DESCRIPTION_MAX_LEN, MAX_DEPTH, Skill, SkillRegistry};
+    use super::{DESCRIPTION_MAX_LEN, MAX_DEPTH, Skill, SkillRegistry, SkillsContext};
+    use crate::config::Dirs;
     use crate::cwd::{Cwd, cwd};
 
     fn skill_file(text: &str) -> (Cwd, PathBuf) {
@@ -347,5 +384,52 @@ mod tests {
 
         assert_eq!(registry.skills.len(), 1);
         assert!(registry.skills.contains_key("at-limit"));
+    }
+
+    #[test]
+    fn load_prioritizes_cwd_then_parents_then_config_dir() {
+        let root = cwd();
+        let project = root.path().join("project");
+        let project_shared = project.join(".agents/skills/shared/SKILL.md");
+        let parent_shared = root.path().join(".agents/skills/shared/SKILL.md");
+        let parent_claude = root.path().join(".claude/skill/parent-claude/SKILL.md");
+        let agents_ordered = project.join(".agents/skills/ordered-base/SKILL.md");
+        let claude_ordered = project.join(".claude/skills/ordered-base/SKILL.md");
+        let skills_ordered = project.join(".agents/skills/ordered-sub/SKILL.md");
+        let skill_ordered = project.join(".agents/skill/ordered-sub/SKILL.md");
+        write_skill(&project_shared, "shared");
+        write_skill(&parent_shared, "shared");
+        write_skill(&parent_claude, "parent-claude");
+        write_skill(&agents_ordered, "ordered-base");
+        write_skill(&claude_ordered, "ordered-base");
+        write_skill(&skills_ordered, "ordered-sub");
+        write_skill(&skill_ordered, "ordered-sub");
+
+        let dirs = Dirs::new().unwrap();
+        write_skill(
+            &dirs.config().join("skills/config-skill/SKILL.md"),
+            "config-skill",
+        );
+
+        let registry = SkillRegistry::load(&SkillsContext {
+            cwd: &project,
+            dirs: &dirs,
+        });
+
+        assert!(registry.skills.contains_key("shared"));
+        assert!(registry.skills.contains_key("parent-claude"));
+        assert!(registry.skills.contains_key("config-skill"));
+        assert_eq!(
+            registry.skills["shared"].path.as_deref(),
+            Some(project_shared.as_path())
+        );
+        assert_eq!(
+            registry.skills["ordered-base"].path.as_deref(),
+            Some(agents_ordered.as_path())
+        );
+        assert_eq!(
+            registry.skills["ordered-sub"].path.as_deref(),
+            Some(skills_ordered.as_path())
+        );
     }
 }
