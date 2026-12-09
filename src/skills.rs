@@ -1,12 +1,15 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
+use fnv::FnvHashMap;
+use log::warn;
 use serde::Deserialize;
 
 use crate::error::AnyResult;
 
 const DELIMITER: &str = "---";
+const SKILL_FILE_NAME: &str = "SKILL.md";
 
 const NAME_MAX_LEN: usize = 64;
 const DESCRIPTION_MAX_LEN: usize = 1024;
@@ -36,6 +39,7 @@ pub(crate) struct Skill {
     pub(crate) name: String,
     pub(crate) description: String,
     pub(crate) body: String,
+    pub(crate) path: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -47,8 +51,10 @@ struct Frontmatter {
 impl Skill {
     pub(crate) fn load(path: &Path) -> AnyResult<Self> {
         let text = fs::read_to_string(path)?;
-        Self::parse(&text)
-            .map_err(|e| anyhow!("failed to load skill '{}': {e}", path.display()))
+        let mut skill = Self::parse(&text)
+            .map_err(|e| anyhow!("failed to load skill '{}': {e}", path.display()))?;
+        skill.path = Some(path.to_owned());
+        Ok(skill)
     }
 
     fn parse(text: &str) -> AnyResult<Self> {
@@ -62,6 +68,7 @@ impl Skill {
             name,
             description,
             body: body.trim().to_owned(),
+            path: None,
         })
     }
 }
@@ -87,12 +94,80 @@ fn split_frontmatter(text: &str) -> AnyResult<(&str, &str)> {
     anyhow::bail!("unterminated frontmatter; missing closing `---`")
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct SkillRegistry {
+    skills: FnvHashMap<String, Skill>,
+}
+
+impl SkillRegistry {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn load_skill_dir(&mut self, path: &Path) {
+        let skill_path = path.join(SKILL_FILE_NAME);
+        if skill_path.is_file() {
+            self.load_skill_file(&skill_path);
+            return;
+        }
+
+        let Ok(entries) = fs::read_dir(path)
+            .inspect_err(|e| warn!("failed to read skill directory '{}': {e}", path.display()))
+            else { return };
+
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        for entry in entries {
+            let Ok(entry) = entry
+                .inspect_err(|e| warn!("failed to read skill directory '{}': {e}", path.display()))
+                else { continue };
+            let Ok(file_type) = entry.file_type()
+                .inspect_err(|e| warn!(
+                    "failed to read skill directory '{}': file '{}': {e}",
+                    path.display(), entry.path().display(),
+                ))
+                else { continue };
+            if file_type.is_dir() {
+                dirs.push(entry.path());
+            } else if file_type.is_file() {
+                files.push(entry.path());
+            }
+        }
+
+        dirs.sort();
+        files.sort();
+
+        for dir in dirs {
+            self.load_skill_dir(&dir);
+        }
+        for file in files {
+            self.load_skill_file(&file);
+        }
+    }
+
+    fn load_skill_file(&mut self, path: &Path) {
+        let Ok(skill) = Skill::load(path).inspect_err(|err| warn!("{err}")) else { return };
+        self.register(skill);
+    }
+
+    fn register(&mut self, skill: Skill) {
+        if let Some(existing) = self.skills.get(&skill.name) {
+            warn!(
+                "duplicate skill '{}' in {:?}; already loaded from {:?}",
+                skill.name, skill.path, existing.path
+            );
+            return;
+        }
+        self.skills.insert(skill.name.clone(), skill);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    use super::{DESCRIPTION_MAX_LEN, Skill};
+    use super::{DESCRIPTION_MAX_LEN, Skill, SkillRegistry};
     use crate::cwd::{Cwd, cwd};
 
     fn skill_file(text: &str) -> (Cwd, PathBuf) {
@@ -100,6 +175,21 @@ mod tests {
         let path = dir.path().join("SKILL.md");
         fs::write(&path, text).unwrap();
         (dir, path)
+    }
+
+    fn write_skill(path: &Path, name: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            format!(
+                "---\n\
+                name: {name}\n\
+                description: {name} skill\n\
+                ---\n\
+                instructions for {name}\n"
+            ),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -152,5 +242,51 @@ mod tests {
                 "expected error containing {expected:?}, got: {err}"
             );
         }
+    }
+
+    #[test]
+    fn load_skill_dir_scans_directories_and_files() {
+        let dir = cwd();
+        let alpha_path = dir.path().join("alpha").join("SKILL.md");
+        let beta_path = dir.path().join("beta").join("nested").join("SKILL.md");
+        let gamma_path = dir.path().join("gamma.md");
+        write_skill(&alpha_path, "alpha");
+        write_skill(&beta_path, "beta");
+        write_skill(&gamma_path, "gamma");
+        fs::write(dir.path().join("notes.txt"), "not a skill\n").unwrap();
+
+        let mut registry = SkillRegistry::new();
+        registry.load_skill_dir(dir.path());
+
+        let mut names: Vec<_> = registry.skills.keys().map(String::as_str).collect();
+        names.sort();
+        assert_eq!(names, ["alpha", "beta", "gamma"]);
+        assert_eq!(
+            registry.skills["alpha"].path.as_deref(),
+            Some(alpha_path.as_path())
+        );
+        assert_eq!(registry.skills["beta"].body, "instructions for beta");
+        assert_eq!(
+            registry.skills["gamma"].path.as_deref(),
+            Some(gamma_path.as_path())
+        );
+    }
+
+    #[test]
+    fn duplicate_skill_names_keep_the_first_loaded() {
+        let dir = cwd();
+        let first_path = dir.path().join("first").join("SKILL.md");
+        let second_path = dir.path().join("second").join("SKILL.md");
+        write_skill(&first_path, "duplicate");
+        write_skill(&second_path, "duplicate");
+
+        let mut registry = SkillRegistry::new();
+        registry.load_skill_dir(dir.path());
+
+        assert_eq!(registry.skills.len(), 1);
+        assert_eq!(
+            registry.skills["duplicate"].path.as_deref(),
+            Some(first_path.as_path())
+        );
     }
 }
