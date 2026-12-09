@@ -115,6 +115,7 @@ pub(crate) struct Environment {
     pub(crate) terminal: DefaultTerminal,
     pub(crate) client: DefaultClient,
     pub(crate) dirs: Dirs,
+    pub(crate) cwd: Cwd,
     pub(crate) mock_transport: Option<crate::mcp::mock::MockTransport>,
 }
 
@@ -124,6 +125,7 @@ impl Environment {
             terminal: DefaultTerminal::default(),
             client: DefaultClient::default(),
             dirs: Dirs::new()?,
+            cwd: crate::cwd::cwd(),
             mock_transport: None,
         })
     }
@@ -183,6 +185,7 @@ impl App {
             terminal,
             client,
             dirs,
+            cwd,
             mock_transport,
         } = env;
         crate::logging::init_logging(&dirs);
@@ -192,7 +195,7 @@ impl App {
         let (send, recv) = unbounded_channel();
         let db_url = crate::db::db_url(&dirs)?;
         let mut conn = crate::db::open(&db_url)?;
-        let cwd = Arc::new(crate::cwd::cwd());
+        let cwd = Arc::new(cwd);
         let tool_registry = Arc::new(ToolRegistry::new(&ToolCreateArgs));
         let skill_registry = Arc::new(SkillRegistry::load(&SkillsContext {
             cwd: &cwd,
@@ -597,6 +600,7 @@ impl App {
             self.send.clone(),
             self.db_url.clone(),
             Arc::clone(&self.tool_registry),
+            Arc::clone(&self.skill_registry),
             self.client.clone(),
             Arc::clone(&self.cwd),
             Arc::clone(&self.dirs),

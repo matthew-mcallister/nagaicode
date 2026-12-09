@@ -18,6 +18,12 @@ const SKILL_SUBDIRS: [&str; 2] = ["skills", "skill"];
 const NAME_MAX_LEN: usize = 64;
 const DESCRIPTION_MAX_LEN: usize = 1024;
 
+pub(crate) const SKILLS_PROMPT_INTRO: &str = "\
+    Skills are special instructions or context for particular tools, tasks \
+    and more. Use the 'read_skill' tool to view a skill when the description \
+    is relevant to your task.\
+";
+
 fn validate_name(name: &str) -> AnyResult<()> {
     if name.is_empty() {
         anyhow::bail!("name must not be empty");
@@ -111,6 +117,36 @@ pub(crate) struct SkillsContext<'a> {
 impl SkillRegistry {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&Skill> {
+        self.skills.get(name)
+    }
+
+    pub(crate) fn system_prompt(&self) -> Option<String> {
+        if self.skills.is_empty() {
+            return None;
+        }
+
+        let mut skills: Vec<&Skill> = self.skills.values().collect();
+        skills.sort_by(|a, b| a.name.cmp(&b.name));
+
+        let mut prompt = String::new();
+        prompt.push_str(SKILLS_PROMPT_INTRO);
+        prompt.push('\n');
+        prompt.push_str("<<BEGIN SKILLS>>\n");
+        for (i, skill) in skills.iter().enumerate() {
+            if i > 0 {
+                prompt.push('\n');
+            }
+            prompt.push_str(&format!(
+                "name: {}\ndescription: {}\n",
+                skill.name, skill.description,
+            ));
+        }
+        prompt.push('\n');
+        prompt.push_str("<<END SKILLS>>");
+        Some(prompt)
     }
 
     pub(crate) fn load(context: &SkillsContext<'_>) -> Self {

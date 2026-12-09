@@ -22,6 +22,7 @@ use crate::task::{Task, TaskContext};
 use crate::tools::ToolRegistry;
 use crate::item::{Item, ItemContent, NewItem, ToolCallContent, ToolCompletion, ToolOutput};
 use crate::session::{NewSession, Session, Turn, TurnType};
+use crate::skills::SkillRegistry;
 use crate::ui::UiContext;
 
 pub fn tool_registry() -> Arc<ToolRegistry> {
@@ -160,6 +161,7 @@ pub fn task_context(sender: UnboundedSender<AppEvent>) -> TaskContext {
         sender,
         crate::db::memory_url(),
         tool_registry(),
+        Arc::new(SkillRegistry::new()),
         crate::request::DefaultClient::default(),
         Arc::new(crate::cwd::cwd()),
         dirs,

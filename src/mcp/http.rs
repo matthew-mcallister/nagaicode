@@ -309,7 +309,7 @@ mod tests {
             names,
             [
                 "abort", "abort_flaky", "echo", "edit", "error", "glob", "panic",
-                "query_subagent", "read", "read_image", "sh", "stall", "timestamp",
+                "query_subagent", "read", "read_image", "read_skill", "sh", "stall", "timestamp",
                 "web_fetch", "write",
             ],
         );

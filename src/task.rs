@@ -14,6 +14,7 @@ use crate::config::{Config, Dirs};
 use crate::cwd::Cwd;
 use crate::error::AnyResult;
 use crate::request::DefaultClient;
+use crate::skills::SkillRegistry;
 use crate::tools::ToolRegistry;
 
 /// Unique identifier for a spawned task.
@@ -36,6 +37,7 @@ pub struct TaskContext {
     sender: UnboundedSender<AppEvent>,
     db_url: String,
     tool_registry: Arc<ToolRegistry>,
+    skill_registry: Arc<SkillRegistry>,
     client: DefaultClient,
     cwd: Arc<Cwd>,
     dirs: Arc<Dirs>,
@@ -51,6 +53,7 @@ impl TaskContext {
         sender: UnboundedSender<AppEvent>,
         db_url: String,
         tool_registry: Arc<ToolRegistry>,
+        skill_registry: Arc<SkillRegistry>,
         client: DefaultClient,
         cwd: Arc<Cwd>,
         dirs: Arc<Dirs>,
@@ -63,6 +66,7 @@ impl TaskContext {
             sender,
             db_url,
             tool_registry,
+            skill_registry,
             client,
             cwd,
             dirs,
@@ -88,6 +92,10 @@ impl TaskContext {
 
     pub fn tool_registry(&self) -> &Arc<ToolRegistry> {
         &self.tool_registry
+    }
+
+    pub(crate) fn skill_registry(&self) -> &Arc<SkillRegistry> {
+        &self.skill_registry
     }
 
     pub fn client(&self) -> &DefaultClient {
@@ -118,6 +126,7 @@ impl TaskContext {
             sender: self.sender.clone(),
             db_url: self.db_url.clone(),
             tool_registry: Arc::clone(&self.tool_registry),
+            skill_registry: Arc::clone(&self.skill_registry),
             client: self.client.clone(),
             cwd: Arc::clone(&self.cwd),
             dirs: Arc::clone(&self.dirs),

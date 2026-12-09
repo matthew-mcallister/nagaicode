@@ -40,6 +40,7 @@ impl StreamResponse {
             session: &self.session,
             cwd: context.cwd(),
             _dirs: context.dirs(),
+            skills: context.skill_registry(),
         })?;
         let messages = build_history(
             context.tool_registry(),
