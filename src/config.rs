@@ -32,7 +32,11 @@ impl Dirs {
     pub fn new() -> AnyResult<Self> {
         get_dirs()
     }
-    
+
+    pub(crate) fn config(&self) -> &Path {
+        &self.data // FIXME
+    }
+
     pub(crate) fn data(&self) -> &Path {
         &self.data
     }
@@ -85,7 +89,7 @@ pub(crate) struct Config {
 
 impl Config {
     pub(crate) fn load(dirs: &Dirs) -> AnyResult<Self> {
-        let path = dirs.data().join(CONFIG_FILE_NAME);
+        let path = dirs.config().join(CONFIG_FILE_NAME);
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),

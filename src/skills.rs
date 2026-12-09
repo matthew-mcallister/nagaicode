@@ -10,6 +10,7 @@ use crate::error::AnyResult;
 
 const DELIMITER: &str = "---";
 const SKILL_FILE_NAME: &str = "SKILL.md";
+const MAX_DEPTH: usize = 10;
 
 const NAME_MAX_LEN: usize = 64;
 const DESCRIPTION_MAX_LEN: usize = 1024;
@@ -104,7 +105,15 @@ impl SkillRegistry {
         Self::default()
     }
 
+    /// Looks for skill files in a given base directory and recurses into
+    /// subdirectories.
     pub(crate) fn load_skill_dir(&mut self, path: &Path) {
+        self.scan_skill_dir(path, 0);
+    }
+
+    fn scan_skill_dir(&mut self, path: &Path, depth: usize) {
+        assert!(depth <= MAX_DEPTH);
+
         let skill_path = path.join(SKILL_FILE_NAME);
         if skill_path.is_file() {
             self.load_skill_file(&skill_path);
@@ -121,15 +130,19 @@ impl SkillRegistry {
             let Ok(entry) = entry
                 .inspect_err(|e| warn!("failed to read skill directory '{}': {e}", path.display()))
                 else { continue };
-            let Ok(file_type) = entry.file_type()
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                // Skip hidden files (e.g. swap files, .DS_Store)
+                continue;
+            }
+            let Ok(metadata) = entry.path().metadata()
                 .inspect_err(|e| warn!(
                     "failed to read skill directory '{}': file '{}': {e}",
                     path.display(), entry.path().display(),
                 ))
                 else { continue };
-            if file_type.is_dir() {
+            if metadata.is_dir() {
                 dirs.push(entry.path());
-            } else if file_type.is_file() {
+            } else if metadata.is_file() {
                 files.push(entry.path());
             }
         }
@@ -137,8 +150,15 @@ impl SkillRegistry {
         dirs.sort();
         files.sort();
 
-        for dir in dirs {
-            self.load_skill_dir(&dir);
+        if depth >= MAX_DEPTH && !dirs.is_empty() {
+            warn!(
+                "skill directory depth limit ({MAX_DEPTH}) reached at '{}'; not descending",
+                path.display()
+            );
+        } else {
+            for dir in dirs {
+                self.scan_skill_dir(&dir, depth + 1);
+            }
         }
         for file in files {
             self.load_skill_file(&file);
@@ -167,7 +187,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{DESCRIPTION_MAX_LEN, Skill, SkillRegistry};
+    use super::{DESCRIPTION_MAX_LEN, MAX_DEPTH, Skill, SkillRegistry};
     use crate::cwd::{Cwd, cwd};
 
     fn skill_file(text: &str) -> (Cwd, PathBuf) {
@@ -253,7 +273,9 @@ mod tests {
         write_skill(&alpha_path, "alpha");
         write_skill(&beta_path, "beta");
         write_skill(&gamma_path, "gamma");
+        write_skill(&dir.path().join(".hidden").join("SKILL.md"), "hidden");
         fs::write(dir.path().join("notes.txt"), "not a skill\n").unwrap();
+        fs::write(dir.path().join(".DS_Store"), "not a skill\n").unwrap();
 
         let mut registry = SkillRegistry::new();
         registry.load_skill_dir(dir.path());
@@ -288,5 +310,42 @@ mod tests {
             registry.skills["duplicate"].path.as_deref(),
             Some(first_path.as_path())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_skill_dir_follows_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = cwd();
+        write_skill(&dir.path().join("target").join("SKILL.md"), "linked");
+        let alias_path = dir.path().join("alias");
+        symlink(dir.path().join("target"), &alias_path).unwrap();
+
+        let mut registry = SkillRegistry::new();
+        registry.load_skill_dir(dir.path());
+
+        assert_eq!(registry.skills.len(), 1);
+        assert_eq!(
+            registry.skills["linked"].path.as_deref(),
+            Some(alias_path.join("SKILL.md").as_path())
+        );
+    }
+
+    #[test]
+    fn load_skill_dir_stops_recursing_at_max_depth() {
+        let dir = cwd();
+        let mut at_limit = dir.path().to_owned();
+        for i in 0..MAX_DEPTH {
+            at_limit.push(format!("d{i}"));
+        }
+        write_skill(&at_limit.join("SKILL.md"), "at-limit");
+        write_skill(&at_limit.join("e").join("SKILL.md"), "past-limit");
+
+        let mut registry = SkillRegistry::new();
+        registry.load_skill_dir(dir.path());
+
+        assert_eq!(registry.skills.len(), 1);
+        assert!(registry.skills.contains_key("at-limit"));
     }
 }
