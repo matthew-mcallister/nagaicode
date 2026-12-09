@@ -46,9 +46,8 @@ mod real {
     use crate::config::Dirs;
     use crate::error::AnyResult;
 
-    // FIXME: this should be state_dir() not data_dir()
     fn log_file_path(dirs: &Dirs) -> AnyResult<String> {
-        let mut dir = dirs.data().to_path_buf();
+        let mut dir = dirs.state().to_path_buf();
         dir.push("log");
         std::fs::create_dir_all(&dir)?;
         let timestamp = Local::now().format("%Y-%m-%dT%H%M%S");

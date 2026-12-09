@@ -23,10 +23,9 @@ fn create_app_dir(base_dir: &Path) -> AnyResult<PathBuf> {
 pub struct Dirs {
     config: AppDir,
     data: AppDir,
+    state: AppDir,
     #[allow(dead_code)]
     temp: AppDir,
-    // TODO
-    //state: AppDir,
 }
 
 impl Dirs {
@@ -40,6 +39,10 @@ impl Dirs {
 
     pub(crate) fn data(&self) -> &Path {
         &self.data
+    }
+
+    pub(crate) fn state(&self) -> &Path {
+        &self.state
     }
 
     #[allow(dead_code)]
@@ -58,12 +61,18 @@ fn get_dirs() -> AnyResult<Dirs> {
     let base = dirs::data_dir().ok_or_else(|| anyhow!("xdg data dir not available"))?;
     let data = create_app_dir(&base)?;
 
+    let base = dirs::state_dir()
+        .or_else(dirs::data_dir)
+        .ok_or_else(|| anyhow!("xdg state dir not available"))?;
+    let state = create_app_dir(&base)?;
+
     let base = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
     let temp = create_app_dir(&base)?;
 
     Ok(Dirs {
         config,
         data,
+        state,
         temp,
     })
 }
@@ -75,6 +84,7 @@ fn get_dirs() -> AnyResult<Dirs> {
     Ok(Dirs {
         config: AppDir::new(),
         data: AppDir::new(),
+        state: AppDir::new(),
         temp: AppDir::new(),
     })
 }
