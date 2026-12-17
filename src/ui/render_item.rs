@@ -257,33 +257,55 @@ pub fn render_prompt(
     let marks_style = Style::new(theme.text_scroll_bar_focused, theme.bg_prompt);
     let header_style = Style::new(theme.text_header, theme.bg_prompt);
 
-    let make_padding = || {
-        let mut s = StyledString::new(style, width + 4);
-        s.push(&SPACES[..width], width);
+    const FLAIR: [char; 8] = ['█', '█', '▓', '▒', '░', '░', '░', '░'];
+
+    let wrapped: Vec<_> = content
+        .lines()
+        .flat_map(|line| wrap_line(width - 5, line))
+        .collect();
+    let max_rows = wrapped.len() + 4;
+    let push_flair = |s: &mut StyledString, row: usize| {
+        let i = if max_rows <= FLAIR.len() {
+            row
+        } else {
+            (row * FLAIR.len()) / max_rows
+        };
+        let ch = FLAIR[i];
+        let mut buf = [0; 4];
+        s.push(ch.encode_utf8(&mut buf), 1);
+    };
+
+    let make_padding = |row: usize| {
+        let mut s = StyledString::new(marks_style, width + 4);
+        push_flair(&mut s, row);
+        s.set_style(style);
+        s.push(&SPACES[..width - 1], width - 1);
         s
     };
 
-    let mut header = StyledString::new(style, width + 4);
+    let mut header = StyledString::new(marks_style, width + 4);
+    push_flair(&mut header, 1);
+    header.set_style(style);
     header.push("  ", 2);
-    header.set_style(marks_style);
-    header.push("░░░░▒▓██ ", 9);
     header.set_style(header_style);
     header.push("You", 3);
     header.set_style(style);
     header.pad_to_width(width - 2);
     header.push("  ", 2);
 
-    let mut rows = vec![make_padding(), header, make_padding()];
-    rows.extend(content.lines().flat_map(|line| {
-        wrap_line(width - 4, line).into_iter().map(|row| {
-            let mut s = StyledString::new(style, width + 4);
-            s.push("  ", 2);
-            s.push(&row.to_padded_string(width - 4), width - 4);
-            s.push("  ", 2);
-            s
-        })
-    }));
-    rows.push(make_padding());
+    let mut rows = vec![make_padding(0), header, make_padding(2)];
+    let mut row_index = 3;
+    for wrapped_row in &wrapped {
+        let mut s = StyledString::new(marks_style, width + 4);
+        push_flair(&mut s, row_index);
+        row_index += 1;
+        s.set_style(style);
+        s.push("  ", 2);
+        s.push(&wrapped_row.to_padded_string(width - 5), width - 5);
+        s.push("  ", 2);
+        rows.push(s);
+    }
+    rows.push(make_padding(row_index));
     rows
 }
 
@@ -449,8 +471,8 @@ mod tests {
         let prompt_style = Style::new(theme.text_base, theme.bg_prompt);
         let marks_style = Style::new(theme.text_scroll_bar_focused, theme.bg_prompt);
         let header_style = Style::new(theme.text_header, theme.bg_prompt);
-        let to_marks = UpdateStyle(prompt_style, marks_style);
-        let to_header = UpdateStyle(marks_style, header_style);
+        let from_marks = UpdateStyle(marks_style, prompt_style);
+        let from_prompt = UpdateStyle(prompt_style, header_style);
         let to_prompt = UpdateStyle(header_style, prompt_style);
 
         fn render(content: &str, width: usize) -> String {
@@ -460,15 +482,35 @@ mod tests {
 
         assert_eq!(
             render("hello", 20),
-            format!("{prompt_style}                    \n{prompt_style}  {to_marks}░░░░▒▓██ {to_header}You{to_prompt}      \n{prompt_style}                    \n{prompt_style}  hello             \n{prompt_style}                    ")
+            format!(
+                "{marks_style}█{from_marks}                   \n\
+                 {marks_style}█{from_marks}  {from_prompt}You{to_prompt}              \n\
+                 {marks_style}▓{from_marks}                   \n\
+                 {marks_style}▒{from_marks}  hello            \n\
+                 {marks_style}░{from_marks}                   "
+            )
         );
         assert_eq!(
             render("foo\nbar", 16),
-            format!("{prompt_style}                \n{prompt_style}  {to_marks}░░░░▒▓██ {to_header}You{to_prompt}  \n{prompt_style}                \n{prompt_style}  foo           \n{prompt_style}  bar           \n{prompt_style}                ")
+            format!(
+                "{marks_style}█{from_marks}               \n\
+                 {marks_style}█{from_marks}  {from_prompt}You{to_prompt}          \n\
+                 {marks_style}▓{from_marks}               \n\
+                 {marks_style}▒{from_marks}  foo          \n\
+                 {marks_style}░{from_marks}  bar          \n\
+                 {marks_style}░{from_marks}               "
+            )
         );
         assert_eq!(
             render("hello world foo", 16),
-            format!("{prompt_style}                \n{prompt_style}  {to_marks}░░░░▒▓██ {to_header}You{to_prompt}  \n{prompt_style}                \n{prompt_style}  hello world   \n{prompt_style}  foo           \n{prompt_style}                ")
+            format!(
+                "{marks_style}█{from_marks}               \n\
+                 {marks_style}█{from_marks}  {from_prompt}You{to_prompt}          \n\
+                 {marks_style}▓{from_marks}               \n\
+                 {marks_style}▒{from_marks}  hello world  \n\
+                 {marks_style}░{from_marks}   foo         \n\
+                 {marks_style}░{from_marks}               "
+            )
         );
         assert_eq!(render("", 8), "");
     }
