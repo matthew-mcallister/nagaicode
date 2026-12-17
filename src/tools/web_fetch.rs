@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::{AnyError, AnyResult};
+use crate::html_to_markdown::html_to_markdown;
 use crate::interface::ToolOutputContent;
 use crate::item::ToolRenderInfo;
 use crate::query::{DataQuery, QueryError, QueryField};
@@ -124,7 +125,7 @@ impl WebFetchTool {
 
         let (body, _, _) = encoding.decode(&buffer);
         let body = if matches!(kind, DocKind::Html) {
-            html_to_markdown_rs::convert(&body, None)?.content.unwrap_or("".into())
+            html_to_markdown(&body)?
         } else {
             body.into_owned()
         };

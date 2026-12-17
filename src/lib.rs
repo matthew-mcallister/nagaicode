@@ -7,6 +7,7 @@ pub mod config;
 pub mod cwd;
 pub mod db;
 pub mod error;
+mod html_to_markdown;
 pub mod interface;
 pub mod item;
 pub mod logging;
