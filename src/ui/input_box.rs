@@ -1020,7 +1020,11 @@ impl InputBox {
                 }
             }
             (KeyCode::Char('d'), true, _, _) => {
-                response = Some(AppEvent::SubmitCommand(Command::Quit));
+                let start = self.grapheme_start();
+                let end = self.last_grapheme();
+                if start == end {
+                    response = Some(AppEvent::SubmitCommand(Command::Quit));
+                }
             }
             // Alt + char
             (KeyCode::Char('f'), _, _, true) => self.go_to_word_end(),
@@ -2183,7 +2187,10 @@ That on himself such murd'rous shame commits.
         input.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::ALT));
         assert_eq!(input.get_text(), "multi\n\n\n\n");
 
-        // Ctrl+D submits a quit command.
+        // Ctrl+D submits a quit command only when the input is empty.
+        let response = input.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert_eq!(response, None);
+        input.set_text("");
         let response = input.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
         assert_eq!(response, Some(AppEvent::SubmitCommand(Command::Quit)));
         check_positions(&input);
